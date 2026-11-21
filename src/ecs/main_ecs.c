@@ -576,11 +576,17 @@ int main(int argc, char **argv)
 
     lightTask = spawn("koi.light", 5, light_task, 4096);
     paintTask = spawn("koi.paint", -1, paint_task, 8192);
-    simTask = spawn("koi.sim", 1, sim_task, 8192);
-    soundTask = spawn("koi.sound", -1, sound_entry, 4096);
+    /* on a 68000 the simulation can take most of a frame: below the input
+     * loop, sharing time with the painter, so keys and clicks always win */
+    simTask = spawn("koi.sim", -1, sim_task, 8192);
+    /* the sound task makes its samples first; on a 68000 that is slow
+     * work, so it only gets time nobody else wants */
+    soundTask = spawn("koi.sound", -5, sound_entry, 4096);
     if (!lightTask || !paintTask || !simTask)
         goto stop;
     ScreenToFront(scr);
+    /* Kickstart 1.3 leaves the boot shell active: take the keyboard */
+    ActivateWindow(win);
     rc = 0;
     run();
 

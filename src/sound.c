@@ -151,7 +151,9 @@ void sound_task(void)
 
     /* synthesise sharing time with the painter (it never idles on a slow
      * machine, so anything lower would starve), then play above it */
+#ifndef KOI_ECS
     SetTaskPri(FindTask(NULL), -1);
+#endif
     if (!make_samples())
         goto out;
     SetTaskPri(FindTask(NULL), 3);
