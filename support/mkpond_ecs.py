@@ -17,7 +17,8 @@ GLINTS = (15, 16)
 RIPPLE = 28
 CAUSTICS = (29, 30, 31)
 
-# fixed colours, sRGB: koi pigments and the dragonfly sprites share these
+# fixed colours, sRGB: koi pigments and the dragonfly sprites share these;
+# the koi colours all sit in 16-31 (draw_ecs.c stamps patterns in planes 0-3)
 # (sprites 2/3 show 21-23, 4/5 show 25-27, the pointer 17-19)
 FIXED = {
     17: (0.93, 0.91, 0.84),     # cream: koi white, pointer

@@ -10,6 +10,8 @@ typedef struct { WORD x0, y0, x1, y1; } Box;   /* pixels; empty if x1 <= x0 */
 #define PATCH_PTS 6
 typedef struct {
     UBYTE colour;
+    UBYTE join;                                 /* filled along with the one before */
+    UBYTE npts;                                 /* corners: fewer for a small spot */
     WORD s[PATCH_PTS], t[PATCH_PTS];            /* body station, across */
 } Patch;
 typedef struct {
@@ -25,12 +27,13 @@ extern ULONG dtime[D_N];
 extern BOOL dprof;
 ULONG lines_now(void);
 
-void poly_edges(UBYTE *plane, const Pt *v, int n, int dx, int dy, Box *box);
+void poly_edges(UBYTE *plane, const Pt *v, int n, Box *box);
 void poly_fill(UBYTE *plane, const Box *b);
 void poly_stipple(UBYTE *plane, const Box *b);
 void blit_colour(UBYTE *const *dst, const UBYTE *mask, const Box *b, int colour, int p0, int p1);
 void blit_clear(UBYTE *plane, const Box *b);
 void blit_shadow(UBYTE *plane, const UBYTE *mask, const Box *b, int sx, int sy, Box *out);
+void blit_erode(UBYTE *inner, const UBYTE *mask, const Box *b, int d);
 void blit_andnot(UBYTE *keep, const UBYTE *mask, const Box *b);
 void blit_and(UBYTE *keep, const UBYTE *mask, const Box *b);
 void blit_fill(UBYTE *plane, const Box *b);

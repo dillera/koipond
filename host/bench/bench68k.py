@@ -86,8 +86,10 @@ for koi in counts:
         run(2)
     st = sum(run(2) for _ in range(steps)) / steps
     sn = sum(run(3) for _ in range(steps // 4)) / max(1, steps // 4)
+    dr = sum(run(4) for _ in range(4)) / 4
     print(f"{koi} koi: sim_step {st:8.0f} cycles ({st / 7093.79:5.2f} ms)   "
-          f"snapshot {sn:8.0f} cycles ({sn / 7093.79:5.2f} ms)")
+          f"snapshot {sn:8.0f} cycles ({sn / 7093.79:5.2f} ms)   "
+          f"drawing {dr:8.0f} cycles ({dr / 7093.79:5.2f} ms)")
 
 # PROFILE=snapshot|step: where one call's instructions go, by function
 what = __import__("os").environ.get("PROFILE")
@@ -99,8 +101,9 @@ if what:
         run(2)
     hist = collections.Counter()
     cpu.set_instr_hook_callback(lambda pc: hist.update((pc - base[0],)))
+    run(3)
     for _ in range(10):
-        run(3 if what == "snapshot" else 2)
+        run({"snapshot": 3, "draw": 4}.get(what, 2))
     cpu.set_instr_hook_callback(None)
     dis = subprocess.run(["m68k-amigaos-objdump", "-d", exe], capture_output=True, text=True).stdout
     funcs, lines = [], {}

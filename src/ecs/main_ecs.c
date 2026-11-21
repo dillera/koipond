@@ -62,6 +62,7 @@ static BYTE sigSim = -1, sigPaint = -1, sigLight = -1, sigSound = -1;
 static volatile ULONG frames, simTicks;
 static BOOL stats, prof;
 static ULONG statsFor;                  /* STATS n: quit after n seconds */
+static ULONG busy[3];                   /* STATS: lines spent: sim, paint, light */
 
 /* a clock for STATS and PROF: frames since start, and the beam's line */
 static volatile ULONG vbl;
@@ -125,7 +126,11 @@ static void sim_task(void)
         due += SIM_DT;
         if ((LONG)(vbl - due) > SIM_DT)
             due = vbl;          /* well behind: let it go */
-        sim_step();
+        {
+            ULONG t0 = lines_now();
+            sim_step();
+            busy[0] += lines_now() - t0;
+        }
         simTicks++;
         if (latest < 0) {
             int slot;
@@ -306,7 +311,11 @@ static void paint_task(void)
         ReleaseSemaphore(&worldLock);
         if (reading < 0)
             continue;
-        paint(&worlds[reading], back);
+        {
+            ULONG t0 = lines_now();
+            paint(&worlds[reading], back);
+            busy[1] += lines_now() - t0;
+        }
         ObtainSemaphore(&worldLock);
         reading = -1;
         ReleaseSemaphore(&worldLock);
@@ -326,36 +335,54 @@ static void paint_task(void)
 
 /* ------------------------------------------------------------ sprites */
 
+/* Each dragonfly is two sprites, each with one buffer in chip RAM. On
+ * Kickstart 1.3 MoveSprite and ChangeSprite cost far too much to call
+ * every frame, so after one of each the light task writes the buffers
+ * itself: the image's rows when the heading or wings change, and the
+ * position words, worked out from where MoveSprite put the sprite at
+ * 0,0, every frame. A rebuilt display forgets the buffers: the light
+ * task hands them over again then. */
 static struct SimpleSprite ss[DRAGONS][2];
-static UWORD *sdata[DRAGONS][DF_ANGLES][DF_FRAMES][2];
+static UWORD *live[DRAGONS][2];
 static UWORD *spool;
+static WORD hstart0, vstart0;           /* hardware position of 0,0 */
 static BOOL sprites;
 #define SWORDS (2 + 16 * 2 + 2)
 
+static void sprite_image(UWORD *buf, int angle, int frame, int part)
+{
+    const UWORD *img = &df_img[angle][frame][part][0][0];
+    int i;
+    for (i = 0; i < 32; i++)
+        buf[2 + i] = img[i];
+}
+
+static void sprite_at(UWORD *buf, int x, int y)
+{
+    WORD h = hstart0 + x, v = vstart0 + y, e = v + 16;
+    buf[0] = (UWORD)((v & 0xff) << 8 | ((h >> 1) & 0xff));
+    buf[1] = (UWORD)((e & 0xff) << 8 | (v & 0x100) >> 6 | (e & 0x100) >> 7 | (h & 1));
+}
+
 static BOOL make_sprites(void)
 {
-    int d, a, f, p, y, n = 0;
-    spool = (UWORD *)AllocMem(DRAGONS * DF_ANGLES * DF_FRAMES * 2 * SWORDS * 2, MEMF_CHIP | MEMF_CLEAR);
+    int d, p;
+    spool = (UWORD *)AllocMem(DRAGONS * 2 * SWORDS * 2, MEMF_CHIP | MEMF_CLEAR);
     if (!spool)
         return FALSE;
-    for (d = 0; d < DRAGONS; d++)
-        for (a = 0; a < DF_ANGLES; a++)
-            for (f = 0; f < DF_FRAMES; f++)
-                for (p = 0; p < 2; p++) {
-                    UWORD *s = sdata[d][a][f][p] = spool + SWORDS * n++;
-                    for (y = 0; y < 16; y++) {
-                        s[2 + y * 2] = df_img[a][f][p][y][0];
-                        s[3 + y * 2] = df_img[a][f][p][y][1];
-                    }
-                }
     /* bodies on sprites 2 and 3 (colours 21-23), wings on 4 and 5 (25-27) */
     for (d = 0; d < DRAGONS; d++)
         for (p = 0; p < 2; p++) {
+            live[d][p] = spool + SWORDS * (d * 2 + p);
+            sprite_image(live[d][p], 0, 0, p);
             ss[d][p].height = 16;
             if (GetSprite(&ss[d][p], 2 + d + p * 2) < 0)
                 return FALSE;
-            ChangeSprite(&scr->ViewPort, &ss[d][p], (APTR)sdata[d][0][0][p]);
+            ChangeSprite(&scr->ViewPort, &ss[d][p], (APTR)live[d][p]);
         }
+    MoveSprite(&scr->ViewPort, &ss[0][0], 0, 0);
+    vstart0 = (live[0][0][0] >> 8) | (live[0][0][1] & 4) << 6;
+    hstart0 = (live[0][0][0] & 0xff) << 1 | (live[0][0][1] & 1);
     return TRUE;
 }
 
@@ -367,7 +394,7 @@ static void free_sprites(void)
             if (ss[d][p].num)
                 FreeSprite(ss[d][p].num);
     if (spool)
-        FreeMem(spool, DRAGONS * DF_ANGLES * DF_FRAMES * 2 * SWORDS * 2);
+        FreeMem(spool, DRAGONS * 2 * SWORDS * 2);
 }
 
 /* ------------------------------------------------------------ light */
@@ -425,7 +452,9 @@ static void light_task(void)
     memset(to, 0xff, sizeof to);
     memset(shown, 0xff, sizeof shown);
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
+        ULONG t0;
         WaitTOF();
+        t0 = lines_now();
         t++;
         ObtainSemaphore(&displayLock);
         /* caustics: a bright band sweeping round three entries */
@@ -445,8 +474,12 @@ static void light_task(void)
         /* only while ours is the front screen, and the lists are the ones
          * we scanned */
         if (IntuitionBase->FirstScreen == scr) {
-            if (GfxBase->ActiView && GfxBase->ActiView->LOFCprList != cscanned)
+            if (GfxBase->ActiView && GfxBase->ActiView->LOFCprList != cscanned) {
                 find_colour_moves();
+                for (d = 0; sprites && d < DRAGONS; d++)
+                    for (k = 0; k < 2; k++)
+                        ChangeSprite(&scr->ViewPort, &ss[d][k], (APTR)live[d][k]);
+            }
             for (k = 0; k < npoke; k++)
                 *cpoke[k] = col[cidx[k]];
         }
@@ -468,13 +501,13 @@ static void light_task(void)
                 df.y = fromy[d] + DIVS16(MULS16(to[d].y - fromy[d], since[d]), SIM_DT);
                 for (k = 0; k < 2; k++) {
                     if (df.angle != shown[d].angle || df.frame != shown[d].frame)
-                        ChangeSprite(&scr->ViewPort, &ss[d][k], (APTR)sdata[d][df.angle][df.frame][k]);
-                    if (df.x != shown[d].x || df.y != shown[d].y)
-                        MoveSprite(&scr->ViewPort, &ss[d][k], df.x, df.y - yofs);
+                        sprite_image(live[d][k], df.angle, df.frame, k);
+                    sprite_at(live[d][k], df.x, df.y - yofs);
                 }
                 shown[d] = df;
             }
         ReleaseSemaphore(&displayLock);
+        busy[2] += lines_now() - t0;
     }
     task_done(sigLight);
 }
@@ -783,6 +816,10 @@ stop:
                (unsigned long)frames, (unsigned long)simTicks, (unsigned long)(vbl / 50),
                (unsigned long)(frames * 50 / vbl), (unsigned long)(frames * 500 / vbl % 10),
                (unsigned long)(simTicks * 50 / vbl), (unsigned long)(simTicks * 500 / vbl % 10));
+    if (stats && vbl && frames && simTicks)
+        printf("each step %lu ms, each frame painted %lu ms, light %lu ms a second\n",
+               (unsigned long)(busy[0] * 64 / 1000 / simTicks), (unsigned long)(busy[1] * 64 / 1000 / frames),
+               (unsigned long)(busy[2] * 64 / 20 / vbl));
     RemIntServer(INTB_VERTB, &vbi);
 
 out:

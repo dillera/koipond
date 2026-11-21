@@ -72,9 +72,9 @@ UBYTE float_tex[4][8 * 8];
 /* half width along the spine, 1/256 of the widest */
 static const UWORD wprof[NJ] = { 160, 212, 244, 256, 252, 238, 216, 186, 152, 118, 90, 70 };
 static WORD env[NJ];
-/* 1/sqrt(r) at the middle of each sixteenth of r (r and result 1/256):
- * the spine's first guess, for joints up to twice their spacing off */
-static WORD rsq[64];
+/* 1/sqrt(r) at the middle of each 4/256 of r (r and result 1/256), to
+ * 0.4% near 1: the spine's spacing, for joints up to twice it off */
+static WORD rsq[256];
 
 /* clicks arrive from another task: a lock-free single-writer ring */
 #define FEEDQ 8
@@ -663,12 +663,10 @@ static void koi_step(int idx)
         WORD dx4 = (WORD)(dx >> 4), dy4 = (WORD)(dy >> 4);
         ULONG d2 = MULS16(dx4, dx4) + MULS16(dy4, dy4);
         if (d2 < (ULONG)k->seg4sq * 4 && d2 > (ULONG)k->seg4sq / 16) {
-            /* r = (d/seg)^2; seg/d from the table and one Newton step,
-             * in 16-bit products a 68000 does natively */
+            /* r = (d/seg)^2, and seg/d from the table, in 16-bit
+             * products a 68000 does natively */
             WORD r = (WORD)(MULS16(d2, k->invSeg) >> 14);
-            WORD x0 = rsq[r >> 4];
-            WORD t = (WORD)(MULS16(r, MULS16(x0, x0) >> 8) >> 8);
-            WORD f = (WORD)(MULS16(x0, 768 - t) >> 9);
+            WORD f = rsq[r >> 2];
             k->x[i] = k->x[i - 1] + (MULS16(dx, f) >> 8);
             k->y[i] = k->y[i - 1] + (MULS16(dy, f) >> 8);
         } else {
@@ -776,8 +774,8 @@ void sim_init(ULONG seed)
     rnd_seed(seed);
     for (i = 0; i < NJ; i++)
         env[i] = 24 + 232 * i * i / ((NJ - 1) * (NJ - 1));
-    for (i = 0; i < 64; i++)
-        rsq[i] = (WORD)(65536L / (LONG)isqrt((ULONG)(i * 16 + 8) << 8));
+    for (i = 0; i < 256; i++)
+        rsq[i] = (WORD)(65536L / (LONG)isqrt((ULONG)(i * 4 + 2) << 8));
     nkoi = MAX_KOI;
     for (i = 0; i < nkoi; i++)
         init_koi(i, cast[i]);
