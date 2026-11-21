@@ -1,0 +1,6 @@
+; Koi Pond's boot disk: straight into the pond
+FailAt 21
+KoiPond
+If WARN
+  Echo "Koi Pond needs an AGA Amiga (A1200, A4000, CD32) with Kickstart 3.0 or later."
+EndIf

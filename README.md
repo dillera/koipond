@@ -102,9 +102,16 @@ and Pillow.
 
 ```
 make            # build/KoiPond and build/KoiPond.info
+make adf        # build/KoiPond.adf: a bootable floppy to share
 make preview    # run the pond on this machine; PPM frames in build/frames
 make test       # c2p check, and a run that fails if a dirty tile is missed
 ```
+
+The floppy boots straight into the pond on an AGA machine with Kickstart
+3, or opens on Workbench with KoiPond and a ReadMe (in MultiView). It
+holds only this program, its ReadMe, the licence and the source, nothing
+from Workbench, so it can be shared freely. `support/mkadf.sh` builds it
+with amitools' `xdftool`.
 
 `make sounds` writes each sound as a WAV file in `build/sounds`, and
 `pond-30s.wav`, half a minute of the pond as the sound task schedules it,

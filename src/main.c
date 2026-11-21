@@ -581,6 +581,10 @@ int main(int argc, char **argv)
     GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
     if (!IntuitionBase || !GfxBase)
         goto out;
+    /* booted straight from a disk, nothing has run SetPatch to switch an
+     * AGA machine out of ECS mode yet: ask for the best chips there are */
+    if (!(GfxBase->ChipRevBits0 & GFXF_AA_ALICE))
+        SetChipRev(SETCHIPREV_BEST);
     if (!(GfxBase->ChipRevBits0 & GFXF_AA_ALICE)) {
         tell("Koi Pond paints with the AGA chipset:\nit needs an A1200, A4000 or CD32.");
         goto out;

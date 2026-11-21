@@ -6,7 +6,10 @@ is one Image, then the planar image data and the Tool Types. Everything is
 big-endian; pointer fields only need to be non-zero where data follows.
 The PNG's pens are Workbench 3's: 0 grey, 1 black, 2 white, 3 blue.
 
-Usage: mkicon.py <icon.png> <output.info>
+Usage: mkicon.py <icon.png> <output.info> [default-tool]
+
+With a default tool it writes a project icon instead (a document that
+opens in that tool), such as the disk's ReadMe in MultiView.
 """
 import os
 import struct
@@ -32,7 +35,7 @@ def planes(img, w, depth=2):
     return bytes(out)
 
 
-def disk_object(w, h):
+def disk_object(w, h, project=False):
     gadget = struct.pack(
         ">IhhhhHHHIIIiIHI",
         0,            # NextGadget
@@ -45,8 +48,8 @@ def disk_object(w, h):
     )
     header = struct.pack(">HH", 0xE310, 1) + gadget + struct.pack(
         ">BBIIiiIIi",
-        3, 0,              # do_Type WBTOOL, pad
-        0,                 # DefaultTool: none
+        4 if project else 3, 0,     # do_Type WBPROJECT or WBTOOL, pad
+        1 if project else 0,        # DefaultTool: its string follows the image
         1,                 # ToolTypes: present
         -0x80000000,       # CurrentX: NO_ICON_POSITION
         -0x80000000,       # CurrentY
@@ -58,13 +61,15 @@ def disk_object(w, h):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     w, h, _, rows = read_png(sys.argv[1])
+    tool = sys.argv[3].encode("latin-1") + b"\0" if len(sys.argv) == 4 else b""
     image = struct.pack(">hhhhhIBBI", 0, 0, w, h, 2, 1, 3, 0, 0)
+    default_tool = struct.pack(">I", len(tool)) + tool if tool else b""
     tool_types = struct.pack(">I", 4)          # an empty list
     with open(sys.argv[2], "wb") as f:
-        f.write(disk_object(w, h) + image + planes(rows, w) + tool_types)
+        f.write(disk_object(w, h, bool(tool)) + image + planes(rows, w) + default_tool + tool_types)
 
 
 if __name__ == "__main__":

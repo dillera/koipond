@@ -3,6 +3,7 @@
 # and Pillow for the garden painter.
 #
 #   make            build/KoiPond + KoiPond.info
+#   make adf        build/KoiPond.adf, a bootable floppy to share
 #   make preview    run the pond on this machine; frames in build/frames
 #   make sounds     the synthesised sounds as WAV files in build/sounds
 #   make test       c2p and renderer checks on this machine
@@ -44,6 +45,12 @@ build/$(PROGRAM).info: art/icon.png support/mkicon.py
 	@mkdir -p build
 	python3 support/mkicon.py art/icon.png $@
 
+adf: build/KoiPond.adf
+
+build/KoiPond.adf: build/$(PROGRAM) build/$(PROGRAM).info support/mkadf.sh \
+                   support/startup-sequence support/disk-readme.txt art/readme.png support/mkicon.py
+	support/mkadf.sh $@
+
 build/host/preview: host/preview.c $(CORE) $(GEN) $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ host/preview.c $(filter-out src/c2p.c,$(CORE)) $(GEN)
@@ -73,4 +80,4 @@ test: build/host/c2ptest build/host/preview
 clean:
 	rm -rf build
 
-.PHONY: all preview sounds test clean
+.PHONY: all adf preview sounds test clean
