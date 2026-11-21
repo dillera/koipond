@@ -22,7 +22,7 @@ printf 'KoiPondECS >KOI:prof.txt %s\nEndCLI >NIL:\n' "$ARGS" > "$OUT/startup"
   + write "$HERE/build/KoiPondECS" KoiPondECS + write "$OUT/startup" S/Startup-Sequence >/dev/null
 
 "$AMIBERRY" --config "$WS/configs/amiga/base-68000.uae" -G -r "$ROMS/kickstart.rom" -0 "$ADF" \
-  -s chipset=ecs -s chipmem_size=1 -s bogomem_size=2 -s fastmem_size=0 -s cpu_speed=real \
+  -s chipset=ecs -s chipmem_size=1 -s bogomem_size=${SLOW:-2} -s fastmem_size=0 -s cpu_speed=real \
   -s "filesystem2=rw,DH1:KOI:$OUT,-128" >/dev/null 2>&1 &
 EMU=$!
 trap 'kill $EMU 2>/dev/null || true' EXIT

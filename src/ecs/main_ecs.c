@@ -749,7 +749,7 @@ int main(int argc, char **argv)
     if (!IntuitionBase || !GfxBase)
         goto out;
     mainTask = FindTask(NULL);
-    worlds = (World *)AllocMem(3 * sizeof(World), MEMF_CLEAR);
+    worlds = (World *)AllocMem(2 * sizeof(World), MEMF_CLEAR);   /* one filling, one being drawn */
     ecs_scratch[0] = (UBYTE *)AllocMem(ECS_PLANE, MEMF_CHIP | MEMF_CLEAR);
     ecs_scratch[1] = (UBYTE *)AllocMem(ECS_PLANE, MEMF_CHIP | MEMF_CLEAR);
     /* the blitter reads the garden: the loader must have put it in chip */
@@ -831,7 +831,7 @@ out:
     if (sigSim >= 0) FreeSignal(sigSim);
     if (ecs_scratch[1]) FreeMem(ecs_scratch[1], ECS_PLANE);
     if (ecs_scratch[0]) FreeMem(ecs_scratch[0], ECS_PLANE);
-    if (worlds) FreeMem(worlds, 3 * sizeof(World));
+    if (worlds) FreeMem(worlds, 2 * sizeof(World));
     if (GfxBase) CloseLibrary((struct Library *)GfxBase);
     if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
     return rc;
