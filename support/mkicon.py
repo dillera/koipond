@@ -6,7 +6,7 @@ is one Image, then the planar image data and the Tool Types. Everything is
 big-endian; pointer fields only need to be non-zero where data follows.
 The PNG's pens are Workbench 3's: 0 grey, 1 black, 2 white, 3 blue.
 
-Usage: mkicon.py <icon.png> <output.info> [default-tool]
+Usage: mkicon.py [--pens a,b,c,d] <icon.png> <output.info> [default-tool]
 
 With a default tool it writes a project icon instead (a document that
 opens in that tool), such as the disk's ReadMe in MultiView.
@@ -61,9 +61,16 @@ def disk_object(w, h, project=False):
 
 
 def main():
+    pens = None
+    if len(sys.argv) > 2 and sys.argv[1] == "--pens":
+        # remap the PNG's pens, e.g. 0,2,1,0 for Workbench 1.3's colours
+        pens = [int(p) for p in sys.argv[2].split(",")]
+        del sys.argv[1:3]
     if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     w, h, _, rows = read_png(sys.argv[1])
+    if pens:
+        rows = [[pens[p] for p in row] for row in rows]
     tool = sys.argv[3].encode("latin-1") + b"\0" if len(sys.argv) == 4 else b""
     image = struct.pack(">hhhhhIBBI", 0, 0, w, h, 2, 1, 3, 0, 0)
     default_tool = struct.pack(">I", len(tool)) + tool if tool else b""

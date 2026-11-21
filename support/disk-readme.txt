@@ -1,13 +1,18 @@
 Koi Pond
 ========
 
-A koi pond in a Japanese garden at midday, seen from above, for AGA
-Amigas: A1200, A4000 or CD32, with Kickstart 3.0 or later. Nothing to
-achieve here, just a place to rest your eyes.
+A koi pond in a Japanese garden at midday, seen from above. Nothing to
+achieve here, just a place to rest your eyes. There are two versions:
 
-To run it, boot from this disk, or double-click the KoiPond icon from
-Workbench. It runs on a stock machine and is smoother with an
-accelerator; on a slow machine it starts with fewer koi.
+  KoiPond     for AGA Amigas (A1200, A4000, CD32) with Kickstart 3.0+:
+              256 colours, translucent fins, textured koi.
+  KoiPondECS  for any Amiga from an A500 with Kickstart 1.3 and 1MB:
+              64 colours of Extra Half-Brite, with the palette reloaded
+              by the copper every eight lines.
+
+Boot from this disk and it starts the right one for your machine, or
+double-click either icon from Workbench. Both are smoother with an
+accelerator, and start with fewer koi on a slow machine.
 
 Keys
 ----

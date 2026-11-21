@@ -33,6 +33,7 @@
 
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
+extern struct ExecBase *SysBase;
 extern struct Custom custom;
 void sound_task(void);
 
@@ -264,6 +265,40 @@ static void free_sprites(void)
 
 /* ------------------------------------------------------------ light */
 
+/* SetRGB4 on Kickstart 1.3 rebuilds the copper lists, far too slow to
+ * call every frame with the slices in them. Instead, find the copper's
+ * moves to the animated entries and change their values in place; look
+ * again whenever the display has been rebuilt. */
+static UWORD *cpoke[32];
+static UBYTE cidx[32];
+static int npoke;
+static struct cprlist *cscanned;
+
+static void find_colour_moves(void)
+{
+    struct cprlist *cl = GfxBase->ActiView ? GfxBase->ActiView->LOFCprList : NULL;
+    UWORD *p;
+    LONG i;
+    npoke = 0;
+    cscanned = cl;
+    if (!cl)
+        return;
+    for (p = cl->start, i = 0; i < cl->MaxCount && npoke < 32; i++, p += 2) {
+        if (p[0] & 1) {
+            if (p[0] == 0xffff && p[1] == 0xfffe)
+                break;
+            continue;
+        }
+        if (p[0] >= 0x180 && p[0] < 0x1c0) {
+            int c = (p[0] - 0x180) >> 1;
+            if (c == C_GLINT0 || c == C_GLINT1 || c >= C_CAUSTIC) {
+                cpoke[npoke] = p + 1;
+                cidx[npoke++] = c;
+            }
+        }
+    }
+}
+
 static UWORD mixc(UWORD a, UWORD b, int t)     /* 12-bit colours, t 0..16 */
 {
     int r = ((a >> 8) & 15) + ((((b >> 8) & 15) - ((a >> 8) & 15)) * t >> 4);
@@ -276,6 +311,7 @@ static void light_task(void)
 {
     ULONG t = 0, rs = 99;
     UBYTE glint[2] = { 0, 0 };
+    UWORD col[32];
     int k, d;
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
         WaitTOF();
@@ -283,20 +319,25 @@ static void light_task(void)
         ObtainSemaphore(&displayLock);
         /* caustics: a bright band sweeping round three entries */
         for (k = 0; k < 3; k++) {
-            LONG cs = COS((UWORD)(k * 21845 - t * 700));
-            int b = cs > 0 ? (int)((cs * cs) >> 24) : 0;           /* 0..16 */
-            UWORD c = mixc(ecs_caustic[0], ecs_caustic[1], b);
-            SetRGB4(&scr->ViewPort, C_CAUSTIC + k, c >> 8, (c >> 4) & 15, c & 15);
+            LONG cs = COS((UWORD)(k * 21845 - t * 700)) >> 7;       /* +-128 */
+            int b = cs > 0 ? (int)((WORD)cs * (WORD)cs >> 10) : 0;  /* 0..16 */
+            col[C_CAUSTIC + k] = mixc(ecs_caustic[0], ecs_caustic[1], b);
         }
         for (k = 0; k < 2; k++) {
-            UWORD c;
             rs = rs * 1103515245UL + 12345;
             if (glint[k])
                 glint[k] = glint[k] > 4 ? glint[k] - 4 : 0;
             else if (((rs >> 16) & 255) < 2)
                 glint[k] = 14;
-            c = mixc(ecs_glint, 0xeee, glint[k]);
-            SetRGB4(&scr->ViewPort, C_GLINT0 + k, c >> 8, (c >> 4) & 15, c & 15);
+            col[C_GLINT0 + k] = mixc(ecs_glint, 0xeee, glint[k]);
+        }
+        /* only while ours is the front screen, and the lists are the ones
+         * we scanned */
+        if (IntuitionBase->FirstScreen == scr) {
+            if (GfxBase->ActiView && GfxBase->ActiView->LOFCprList != cscanned)
+                find_colour_moves();
+            for (k = 0; k < npoke; k++)
+                *cpoke[k] = col[cidx[k]];
         }
         if (sprites)
             for (d = 0; d < DRAGONS; d++) {
@@ -485,6 +526,13 @@ int main(int argc, char **argv)
     ULONG waitfor = 0;
 
     stats = argc > 1 && (argv[1][0] | 0x20) == 's';
+    /* AUTO (the boot disk's Startup-Sequence): on Kickstart 3 with AGA
+     * (Lisa's ID is $F8) hand over to the AGA version beside us */
+    if (argc > 1 && (argv[1][0] | 0x20) == 'a' &&
+        SysBase->LibNode.lib_Version >= 39 && (*(volatile UWORD *)0xdff07c & 0xff) == 0xf8) {
+        Execute((UBYTE *)"KoiPond", 0, Output());
+        return 0;
+    }
     IntuitionBase = (struct IntuitionBase *)OpenLibrary((UBYTE *)"intuition.library", 33);
     GfxBase = (struct GfxBase *)OpenLibrary((UBYTE *)"graphics.library", 33);
     if (!IntuitionBase || !GfxBase)
@@ -518,7 +566,7 @@ int main(int argc, char **argv)
         seed = stats ? 1234 : (ULONG)ds.ds_Tick * 7919 + ds.ds_Minute;
         sim_init(seed);
         ecs_looks(seed);
-        sim_set_count(6);
+        sim_set_count(3);
     }
     if (!open_display()) {
         printf("Koi Pond couldn't open its screen (it needs 300K of chip RAM).\n");

@@ -129,6 +129,13 @@ extern const WORD sintab[1024];         /* Q14 */
 ULONG isqrt(ULONG v);
 /* 32x32 to 64-bit multiply, shifted: one muls.l on a 68020 */
 #define MULSHR(a, b, s) ((LONG)(((long long)(a) * (b)) >> (s)))
+/* 32/16 unsigned divide whose quotient fits 16 bits: one divu.w on a
+ * 68000, where a 32-bit divide is a slow library call */
+#if defined(__mc68000__) && !defined(__mc68020__)
+#define UDIV16(a, b) ({ ULONG a_ = (a); __asm__("divu.w %1,%0" : "+d"(a_) : "d"((UWORD)(b))); (UWORD)a_; })
+#else
+#define UDIV16(a, b) ((UWORD)((ULONG)(a) / (UWORD)(b)))
+#endif
 UWORD iatan2(LONG y, LONG x);
 ULONG rnd(void);
 void rnd_seed(ULONG s);

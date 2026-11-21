@@ -28,6 +28,7 @@ typedef struct {
     WORD depth, depthGoal;  /* 0 surface .. 256 floor */
     LONG seg;               /* joint spacing, 1/256 px */
     LONG invSeg2;           /* 2^40 / seg^2 */
+    UWORD seg4sq;           /* (seg in 1/16 px)^2 */
     WORD len;               /* nose to tail tip, px */
     WORD w[NJ];             /* half widths, 1/16 px */
     WORD mood;              /* ticks to the next change of pace */
@@ -386,6 +387,7 @@ static void init_koi(int i, int variety)
         k->len = 50;
     k->seg = (LONG)k->len * 256 * 73 / 100 / (NJ - 1);
     k->invSeg2 = (LONG)((1LL << 40) / ((long long)k->seg * k->seg));
+    k->seg4sq = (UWORD)((k->seg >> 4) * (k->seg >> 4));
     wmax = k->len * 16 * (108 + RND(18)) / 1000;
     for (j = 0; j < NJ; j++)
         k->w[j] = wmax * wprof[j] >> 8;
@@ -624,16 +626,19 @@ static void koi_step(int idx)
     }
 
     /* the head swims; the body follows at fixed spacing */
-    k->x[0] += (cs * k->speed) >> 14;
-    k->y[0] += (sn * k->speed) >> 14;
+    k->x[0] += ((LONG)(WORD)cs * (WORD)k->speed) >> 14;
+    k->y[0] += ((LONG)(WORD)sn * (WORD)k->speed) >> 14;
     for (i = 1; i < NJ; i++) {
         LONG dx = k->x[i] - k->x[i - 1], dy = k->y[i] - k->y[i - 1];
-        LONG r = MULSHR(dx * dx + dy * dy, k->invSeg2, 24);   /* (d/seg)^2, 16.16 */
-        if (r > 40000 && r < 100000) {
-            /* the joint is nearly at its spacing: one Newton step for seg/d */
-            LONG f = (3 * 65536 - r) >> 1;
-            k->x[i] = k->x[i - 1] + MULSHR(dx, f, 16);
-            k->y[i] = k->y[i - 1] + MULSHR(dy, f, 16);
+        WORD dx4 = (WORD)(dx >> 4), dy4 = (WORD)(dy >> 4);
+        ULONG d2 = (LONG)dx4 * dx4 + (LONG)dy4 * dy4;
+        if (d2 < (ULONG)k->seg4sq * 2 && d2 > (ULONG)k->seg4sq / 2) {
+            /* the joint is nearly at its spacing: one Newton step for
+             * seg/d, in 16-bit sums a 68000 does natively */
+            WORD r = (WORD)UDIV16(d2 << 8, k->seg4sq);       /* (d/seg)^2, 1/256 */
+            WORD f = (WORD)((768 - r) >> 1);
+            k->x[i] = k->x[i - 1] + (((LONG)(WORD)dx * f) >> 8);
+            k->y[i] = k->y[i - 1] + (((LONG)(WORD)dy * f) >> 8);
         } else {
             LONG d = isqrt((ULONG)(dx * dx + dy * dy));
             if (d > 0) {

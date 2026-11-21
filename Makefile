@@ -48,7 +48,7 @@ build/$(PROGRAM).info: art/icon.png support/mkicon.py
 
 adf: build/KoiPond.adf
 
-build/KoiPond.adf: build/$(PROGRAM) build/$(PROGRAM).info support/mkadf.sh \
+build/KoiPond.adf: build/$(PROGRAM) build/$(PROGRAM).info build/KoiPondECS build/KoiPondECS.info support/mkadf.sh \
                    support/startup-sequence support/disk-readme.txt art/readme.png support/mkicon.py
 	support/mkadf.sh $@
 
@@ -77,8 +77,9 @@ $(ECS_GEN): support/mkpond.py support/mkpond_ecs.py
 	@mkdir -p $(dir $@)
 	python3 support/mkpond.py --ecs $@ build/garden-ecs.png
 
+# Workbench 1.3's pens: 0 blue, 1 white, 2 black, 3 orange
 build/KoiPondECS.info: art/icon.png support/mkicon.py
-	python3 support/mkicon.py art/icon.png $@
+	python3 support/mkicon.py --pens 0,2,1,0 art/icon.png $@
 
 build/host/preview: host/preview.c $(CORE) $(GEN) $(HEADERS)
 	@mkdir -p $(dir $@)

@@ -28,10 +28,16 @@ UWORD iatan2(LONG y, LONG x)
     UWORD a;
     if (ax == 0 && ay == 0)
         return 0;
+    while ((ax | ay) >= 0x8000) {        /* keep the divisor to 16 bits */
+        ax >>= 1;
+        ay >>= 1;
+    }
+    if (ax == 0 && ay == 0)
+        return 0;
     if (ax >= ay)
-        a = atantab[(ay << 8) / ax];
+        a = atantab[UDIV16(ay << 8, ax)];
     else
-        a = 16384 - atantab[(ax << 8) / ay];
+        a = 16384 - atantab[UDIV16(ax << 8, ay)];
     if (x < 0)
         a = 32768 - a;
     if (y < 0)

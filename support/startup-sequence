@@ -1,6 +1,3 @@
-; Koi Pond's boot disk: straight into the pond
-FailAt 21
-KoiPond
-If WARN
-  Echo "Koi Pond needs an AGA Amiga (A1200, A4000, CD32) with Kickstart 3.0 or later."
-EndIf
+;  Koi Pond's boot disk. KoiPondECS runs on any Amiga; with AUTO it
+;  hands over to the AGA version on a Kickstart 3 machine with AGA.
+KoiPondECS AUTO
