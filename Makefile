@@ -1,0 +1,67 @@
+# Koi Pond: an ambient koi pond for AGA Amigas (A1200/A4000/CD32,
+# Kickstart 3.0+). Needs bebbo's m68k-amigaos-gcc and Python 3 with numpy
+# and Pillow for the garden painter.
+#
+#   make            build/KoiPond + KoiPond.info
+#   make preview    run the pond on this machine; frames in build/frames
+#   make test       c2p and renderer checks on this machine
+
+PROGRAM := KoiPond
+CC      := m68k-amigaos-gcc
+CFLAGS  := -std=gnu99 -Wall -Wno-missing-braces -O2 -m68020 -mtune=68030 \
+           -msoft-float -fomit-frame-pointer -mcrt=nix20 -Isrc
+LDFLAGS := -m68020 -msoft-float -mcrt=nix20
+
+CORE := src/sim.c src/scene.c src/raster.c src/c2p.c src/fixmath.c src/light.c src/synth.c
+SRCS := $(CORE) src/main.c src/sound.c
+GEN  := build/gen/pond_data.c
+OBJS := $(SRCS:src/%.c=build/obj/%.o) build/obj/gen/pond_data.o
+HEADERS := $(wildcard src/*.h)
+
+HOSTCC     := cc
+HOSTCFLAGS := -DHOST_STATS -O2 -Wall -Wno-missing-braces -Wno-unused-function -Ihost -Isrc
+
+all: build/$(PROGRAM) build/$(PROGRAM).info
+
+# No -lamiga here: the driver adds it after libnix
+build/$(PROGRAM): $(OBJS)
+	$(CC) -o $@ $(OBJS) $(LDFLAGS)
+
+build/obj/%.o: src/%.c $(HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+build/obj/gen/%.o: build/gen/%.c src/pond.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(GEN): support/mkpond.py
+	@mkdir -p $(dir $@)
+	python3 support/mkpond.py $@ build/garden.png
+
+build/$(PROGRAM).info: art/icon.png support/mkicon.py
+	@mkdir -p build
+	python3 support/mkicon.py art/icon.png $@
+
+build/host/preview: host/preview.c $(CORE) $(GEN) $(HEADERS)
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ host/preview.c $(filter-out src/c2p.c,$(CORE)) $(GEN)
+
+build/host/c2ptest: host/c2ptest.c src/c2p.c $(HEADERS)
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ host/c2ptest.c
+
+preview: build/host/preview
+	@mkdir -p build/frames
+	rm -f build/frames/*.ppm
+	build/host/preview build/frames 1200 100
+
+test: build/host/c2ptest build/host/preview
+	build/host/c2ptest
+	@mkdir -p build/frames
+	build/host/preview build/frames 2000 100000
+
+clean:
+	rm -rf build
+
+.PHONY: all preview test clean

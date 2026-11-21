@@ -1,0 +1,457 @@
+/* Koi Pond for AGA Amigas: a koi pond in a Japanese garden at midday.
+ * Nothing to do; click the water to scatter food, Esc or the right
+ * button to leave.
+ *
+ * Four Exec tasks share the work:
+ *   main    the Workbench process: screen, window, input, shutdown
+ *   koi.sim fixed 50 Hz simulation, publishes world snapshots
+ *   koi.paint  draws each snapshot into a chunky frame, converts the
+ *          changed tiles to planar and flips the screen buffers
+ *   koi.light  per-frame palette: caustics, glints, fades
+ *   koi.sound  the garden's sounds on Paula's four channels
+ */
+#include <string.h>
+#include <exec/exec.h>
+#include <exec/semaphores.h>
+#include <intuition/intuition.h>
+#include <intuition/screens.h>
+#include <graphics/gfxbase.h>
+#include <graphics/videocontrol.h>
+#include <graphics/modeid.h>
+#include <dos/dos.h>
+#include <proto/exec.h>
+#include <proto/intuition.h>
+#include <proto/graphics.h>
+#include <proto/dos.h>
+#include <proto/timer.h>
+#include <devices/timer.h>
+#include <stdio.h>
+#include <clib/alib_protos.h>
+#include "koi.h"
+#include "synth.h"
+
+void sound_task(void);
+
+struct IntuitionBase *IntuitionBase;
+struct GfxBase *GfxBase;
+struct Device *TimerBase;
+
+static const char version[] __attribute__((used)) = "$VER: KoiPond 1.0 (21.11.2026)";
+
+static struct Screen *scr;
+static struct Window *win;
+static struct ScreenBuffer *sb[2];
+static UBYTE *planes[2][8];
+static LONG bpr;
+static int rows, yofs;
+static UBYTE *frame, *above;
+static UWORD *blank;
+
+static struct SignalSemaphore worldLock, displayLock;
+static World *worlds;                   /* three: sim fills, paint reads */
+static volatile int latest = -1, reading = -1;
+
+static struct Task *mainTask;
+static struct Task *volatile simTask, *volatile paintTask, *volatile lightTask, *volatile soundTask;
+static BYTE sigSim = -1, sigPaint = -1, sigLight = -1, sigSound = -1;
+static volatile BOOL fadeOut;
+
+static ULONG rgb32[2 + 256 * 3];
+static struct timerequest treq;
+
+/* run from a Shell with STATS to have frame rate and costs printed */
+static volatile ULONG frames, simTicks;
+static ULONG drawTime, c2pTime, simTime, efreq;
+
+static ULONG eclock(void)
+{
+    struct EClockVal ev;
+    efreq = ReadEClock(&ev);
+    return ev.ev_lo;
+}
+
+extern ULONG (*scene_clock)(void);
+extern ULONG scene_prof[6];
+#define US(t) ((unsigned long)((t) / frames * 1000 / (efreq / 1000)))
+static UBYTE rgb8[256 * 3];
+
+/* ------------------------------------------------------------ tasks */
+
+static void task_done(BYTE sig)
+{
+    /* the task ends inside Forbid, so main can't unload its code first */
+    Forbid();
+    Signal(mainTask, 1UL << sig);
+}
+
+static void sim_task(void)
+{
+    for (;;) {
+        if (SetSignal(0, 0) & SIGBREAKF_CTRL_C)
+            break;
+        ULONG t0;
+        WaitTOF();
+        t0 = TimerBase ? eclock() : 0;
+        sim_step();
+        simTicks++;
+        if (latest < 0) {
+            int slot;
+            ObtainSemaphore(&worldLock);
+            for (slot = 0; slot == reading; slot++)
+                ;
+            ReleaseSemaphore(&worldLock);
+            sim_snapshot(&worlds[slot]);
+            ObtainSemaphore(&worldLock);
+            latest = slot;
+            ReleaseSemaphore(&worldLock);
+            Signal(paintTask, SIGBREAKF_CTRL_F);
+        }
+        if (TimerBase)
+            simTime += eclock() - t0;
+    }
+    task_done(sigSim);
+}
+
+static void paint_task(void)
+{
+    struct MsgPort *safe = CreateMsgPort();
+    int cur = 1, full = 0;
+    BOOL canDraw = TRUE;
+
+    if (safe) {
+        sb[0]->sb_DBufInfo->dbi_SafeMessage.mn_ReplyPort = safe;
+        sb[1]->sb_DBufInfo->dbi_SafeMessage.mn_ReplyPort = safe;
+    }
+    while (safe) {
+        ULONG sig = Wait(SIGBREAKF_CTRL_F | SIGBREAKF_CTRL_C);
+        const UBYTE *tiles;
+        if (sig & SIGBREAKF_CTRL_C)
+            break;
+        ObtainSemaphore(&worldLock);
+        reading = latest;
+        latest = -1;
+        ReleaseSemaphore(&worldLock);
+        if (reading < 0)
+            continue;
+        {
+            ULONG t0 = TimerBase ? eclock() : 0;
+            tiles = scene_render(&worlds[reading]);
+            if (TimerBase)
+                drawTime += eclock() - t0;
+        }
+        ObtainSemaphore(&worldLock);
+        reading = -1;
+        ReleaseSemaphore(&worldLock);
+
+        while (!canDraw) {
+            if (GetMsg(safe))
+                canDraw = TRUE;
+            else
+                Wait(1UL << safe->mp_SigBit);
+        }
+        {
+            ULONG t0 = TimerBase ? eclock() : 0;
+            if (full) {
+                c2p_full(frame, planes[cur], bpr, 8, yofs, rows);
+                full--;
+            } else {
+                c2p_tiles(frame, planes[cur], bpr, 8, tiles, yofs, rows);
+            }
+            if (TimerBase)
+                c2pTime += eclock() - t0;
+            frames++;
+        }
+        ObtainSemaphore(&displayLock);
+        if (ChangeScreenBuffer(scr, sb[cur])) {
+            cur ^= 1;
+            canDraw = FALSE;
+        } else {
+            full = 2;           /* this buffer wasn't shown: resend both */
+        }
+        ReleaseSemaphore(&displayLock);
+    }
+    if (safe) {
+        while (!canDraw) {
+            if (GetMsg(safe))
+                canDraw = TRUE;
+            else
+                Wait(1UL << safe->mp_SigBit);
+        }
+        /* leave the screen's own bitmap showing, for CloseScreen */
+        if (cur == 0) {
+            ObtainSemaphore(&displayLock);
+            if (ChangeScreenBuffer(scr, sb[0])) {
+                while (!GetMsg(safe))
+                    Wait(1UL << safe->mp_SigBit);
+            }
+            ReleaseSemaphore(&displayLock);
+        }
+        DeleteMsgPort(safe);
+    }
+    task_done(sigPaint);
+}
+
+static void load_palette(ULONG t, int fade)
+{
+    int first, n, i;
+    ULONG *p = rgb32;
+    n = light_compute(t, fade, rgb8, &first);
+    *p++ = ((ULONG)n << 16) | first;
+    for (i = 0; i < n * 3; i++)
+        *p++ = rgb8[i] * 0x01010101UL;
+    *p = 0;
+    ObtainSemaphore(&displayLock);
+    LoadRGB32(&scr->ViewPort, rgb32);
+    ReleaseSemaphore(&displayLock);
+}
+
+static void light_task(void)
+{
+    ULONG t = 0;
+    int fade = 0;
+    for (;;) {
+        WaitTOF();
+        if (fadeOut) {
+            fade -= 12;
+            if (fade <= 0) {
+                load_palette(t, 0);
+                break;
+            }
+        } else if (fade < 256) {
+            fade += 4;
+        }
+        load_palette(t++, fade > 256 ? 256 : fade);
+    }
+    task_done(sigLight);
+}
+
+static void sound_entry(void)
+{
+    sound_task();
+    task_done(sigSound);
+}
+
+/* ------------------------------------------------------------ setup */
+
+static void tell(const char *what)
+{
+    struct EasyStruct es;
+    es.es_StructSize = sizeof es;
+    es.es_Flags = 0;
+    es.es_Title = (UBYTE *)"Koi Pond";
+    es.es_TextFormat = (UBYTE *)what;
+    es.es_GadgetFormat = (UBYTE *)"OK";
+    EasyRequestArgs(NULL, &es, NULL, NULL);
+}
+
+static BOOL open_display(void)
+{
+    int i, b;
+    ULONG *black = (ULONG *)AllocVec(sizeof(ULONG) * (2 + 256 * 3), MEMF_CLEAR);
+    if (!black)
+        return FALSE;
+    black[0] = 256L << 16;
+    rows = GfxBase->NormalDisplayRows >= POND_H ? POND_H : GfxBase->NormalDisplayRows;
+    yofs = (POND_H - rows) / 2;
+    scr = OpenScreenTags(NULL,
+                         SA_Width, POND_W, SA_Height, rows, SA_Depth, 8,
+                         SA_DisplayID, LORES_KEY,
+                         SA_Type, CUSTOMSCREEN, SA_Quiet, TRUE, SA_ShowTitle, FALSE,
+                         SA_Draggable, FALSE, SA_Exclusive, TRUE,
+                         SA_Colors32, (ULONG)black, SA_Title, (ULONG)"Koi Pond",
+                         TAG_DONE);
+    FreeVec(black);
+    if (!scr)
+        return FALSE;
+    /* the pointer's colours: 33..35 are the creamy whites of the koi ramp */
+    VideoControlTags(scr->ViewPort.ColorMap, VTAG_SPEVEN_BASE_SET, 32,
+                     VTAG_SPODD_BASE_SET, 32, TAG_DONE);
+    MakeScreen(scr);
+    RethinkDisplay();
+
+    win = OpenWindowTags(NULL, WA_CustomScreen, (ULONG)scr, WA_Left, 0, WA_Top, 0,
+                         WA_Width, POND_W, WA_Height, rows, WA_Backdrop, TRUE,
+                         WA_Borderless, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE,
+                         WA_SimpleRefresh, TRUE, WA_NoCareRefresh, TRUE,
+                         WA_ReportMouse, TRUE,
+                         WA_IDCMP, IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE |
+                                   IDCMP_INTUITICKS,
+                         TAG_DONE);
+    if (!win)
+        return FALSE;
+    blank = (UWORD *)AllocVec(16, MEMF_CHIP | MEMF_CLEAR);
+    if (blank)
+        SetPointer(win, blank, 1, 16, 0, 0);
+
+    sb[0] = AllocScreenBuffer(scr, NULL, SB_SCREEN_BITMAP);
+    sb[1] = AllocScreenBuffer(scr, NULL, SB_COPY_BITMAP);
+    if (!sb[0] || !sb[1])
+        return FALSE;
+    bpr = sb[0]->sb_BitMap->BytesPerRow;
+    for (b = 0; b < 2; b++) {
+        if (sb[b]->sb_BitMap->Depth < 8 || sb[b]->sb_BitMap->BytesPerRow != bpr)
+            return FALSE;
+        for (i = 0; i < 8; i++)
+            planes[b][i] = sb[b]->sb_BitMap->Planes[i];
+        c2p_full(frame, planes[b], bpr, 8, yofs, rows);
+    }
+    return TRUE;
+}
+
+static void close_display(void)
+{
+    if (sb[1])
+        FreeScreenBuffer(scr, sb[1]);
+    if (sb[0])
+        FreeScreenBuffer(scr, sb[0]);
+    if (win)
+        CloseWindow(win);
+    if (scr)
+        CloseScreen(scr);
+    if (blank)
+        FreeVec(blank);
+}
+
+static struct Task *spawn(const char *name, LONG pri, void (*fn)(void), ULONG stack)
+{
+    return CreateTask((STRPTR)name, pri, (APTR)fn, stack);
+}
+
+static void run(void)
+{
+    BOOL done = FALSE;
+    int pointer = 0;
+    while (!done) {
+        ULONG sig = Wait((1UL << win->UserPort->mp_SigBit) | SIGBREAKF_CTRL_C);
+        struct IntuiMessage *m;
+        if (sig & SIGBREAKF_CTRL_C)
+            done = TRUE;
+        while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
+            switch (m->Class) {
+            case IDCMP_RAWKEY:
+                if (m->Code == 0x45 || m->Code == 0x10)     /* Esc, Q */
+                    done = TRUE;
+                break;
+            case IDCMP_MOUSEBUTTONS:
+                if (m->Code == SELECTDOWN)
+                    sim_feed(m->MouseX, m->MouseY + yofs);
+                else if (m->Code == MENUDOWN)
+                    done = TRUE;
+                break;
+            case IDCMP_MOUSEMOVE:
+                if (!pointer && blank)
+                    ClearPointer(win);
+                pointer = 25;
+                break;
+            case IDCMP_INTUITICKS:
+                if (pointer && --pointer == 0 && blank)
+                    SetPointer(win, blank, 1, 16, 0, 0);
+                break;
+            }
+            ReplyMsg((struct Message *)m);
+        }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    int rc = 20;
+    ULONG waitfor = 0;
+    BOOL stats = argc > 1 && (argv[1][0] | 0x20) == 's';
+
+    IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39);
+    GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
+    if (!IntuitionBase || !GfxBase)
+        goto out;
+    if (!(GfxBase->ChipRevBits0 & GFXF_AA_ALICE)) {
+        tell("Koi Pond paints with the AGA chipset:\nit needs an A1200, A4000 or CD32.");
+        goto out;
+    }
+    mainTask = FindTask(NULL);
+    if (OpenDevice((STRPTR)TIMERNAME, UNIT_ECLOCK, (struct IORequest *)&treq, 0) == 0)
+        TimerBase = treq.tr_node.io_Device;
+    if (TimerBase && stats)
+        scene_clock = eclock;
+    frame = (UBYTE *)AllocVec(POND_W * POND_H, MEMF_ANY);
+    above = (UBYTE *)AllocVec(POND_W * POND_H, MEMF_ANY);
+    worlds = (World *)AllocVec(3 * sizeof(World), MEMF_ANY | MEMF_CLEAR);
+    sigSim = AllocSignal(-1);
+    sigPaint = AllocSignal(-1);
+    sigLight = AllocSignal(-1);
+    sigSound = AllocSignal(-1);
+    if (!frame || !above || !worlds || sigSim < 0 || sigPaint < 0 || sigLight < 0 || sigSound < 0)
+        goto out;
+    InitSemaphore(&worldLock);
+    InitSemaphore(&displayLock);
+
+    {
+        struct DateStamp ds;
+        DateStamp(&ds);
+        /* STATS runs the same pond every time, so runs compare */
+        sim_init(stats ? 1234 : (ULONG)ds.ds_Tick * 7919 + ds.ds_Minute);
+    }
+    scene_init(frame, above);
+    if (!open_display()) {
+        tell("Koi Pond couldn't open its 256-colour screen.");
+        goto out;
+    }
+
+    lightTask = spawn("koi.light", 5, light_task, 4096);
+    paintTask = spawn("koi.paint", -1, paint_task, 16384);
+    simTask = spawn("koi.sim", 1, sim_task, 8192);
+    if (!lightTask || !paintTask || !simTask)
+        goto stop;
+    /* it makes its samples at the painter's priority, then plays above */
+    soundTask = spawn("koi.sound", -1, sound_entry, 4096);
+    rc = 0;
+    run();
+
+stop:
+    /* fade to black, then stop the painter and the simulation */
+    if (lightTask) {
+        fadeOut = TRUE;
+        Wait(1UL << sigLight);
+    }
+    if (simTask) {
+        waitfor |= 1UL << sigSim;
+        Signal(simTask, SIGBREAKF_CTRL_C);
+    }
+    if (paintTask) {
+        waitfor |= 1UL << sigPaint;
+        Signal(paintTask, SIGBREAKF_CTRL_C);
+    }
+    if (soundTask) {
+        waitfor |= 1UL << sigSound;
+        Signal(soundTask, SIGBREAKF_CTRL_C);
+    }
+    while (waitfor)
+        waitfor &= ~Wait(waitfor);
+    simTask = paintTask = lightTask = soundTask = NULL;
+
+out:
+    close_display();
+    if (stats && simTicks && frames)
+        printf("%lu frames in %lu ticks: %lu.%lu fps; paint %lu us, c2p %lu us a frame; "
+               "sim %lu us a tick\n",
+               (unsigned long)frames, (unsigned long)simTicks,
+               (unsigned long)(frames * 50 / simTicks), (unsigned long)(frames * 500 / simTicks % 10),
+               (unsigned long)(efreq ? drawTime / frames * 1000 / (efreq / 1000) : 0),
+               (unsigned long)(efreq ? c2pTime / frames * 1000 / (efreq / 1000) : 0),
+               (unsigned long)(efreq ? simTime / simTicks * 1000 / (efreq / 1000) : 0));
+    if (stats && frames && efreq)
+        printf("mark %lu, restore %lu, shadows %lu, koi %lu, surface %lu us a frame\n",
+               US(scene_prof[0]), US(scene_prof[1]), US(scene_prof[2]), US(scene_prof[3]),
+               US(scene_prof[4]));
+    if (TimerBase)
+        CloseDevice((struct IORequest *)&treq);
+    if (sigSound >= 0) FreeSignal(sigSound);
+    if (sigLight >= 0) FreeSignal(sigLight);
+    if (sigPaint >= 0) FreeSignal(sigPaint);
+    if (sigSim >= 0) FreeSignal(sigSim);
+    if (worlds) FreeVec(worlds);
+    if (above) FreeVec(above);
+    if (frame) FreeVec(frame);
+    if (GfxBase) CloseLibrary((struct Library *)GfxBase);
+    if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
+    return rc;
+}

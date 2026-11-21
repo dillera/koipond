@@ -1,0 +1,107 @@
+/* Koi Pond: what the simulation hands the painter each tick, and the
+ * portable pieces both the Amiga build and the host preview share. */
+#ifndef KOI_H
+#define KOI_H
+
+#include <exec/types.h>
+#include "pond.h"
+
+#define NJ        12        /* spine joints, head first */
+#define MAX_KOI   9
+#define MAX_RIPPLES 28
+#define MAX_FLOATS  28
+#define TAIL_K    4         /* tail fan: base and tip points */
+#define FIN_K     3         /* pectoral/pelvic fan points */
+
+#define TEX_U  64           /* body texture: along the body */
+#define TEX_V  16           /* across it */
+#define TEX_UL 6
+#define FTEX_U 8            /* fin texture: along the rays */
+#define FTEX_V 16           /* across the fan */
+#define FTEX_UL 3
+
+#define TILE_W 32
+#define TILE_H 4
+#define TILES_X (POND_W / TILE_W)
+#define TILES_Y (POND_H / TILE_H)
+
+typedef struct { WORD x, y; } Pt;       /* 1/16 pixel */
+
+typedef struct {
+    Pt base[FIN_K], tip[FIN_K];
+} Fan;
+
+typedef struct {
+    Pt l[NJ], r[NJ], c[NJ];             /* body ribs */
+    Pt nose, capl, capr;                /* rounded snout */
+    Pt tbase[TAIL_K], ttip[TAIL_K];     /* tail fan */
+    Fan fin[4];                         /* pectoral L, R; pelvic L, R */
+    Pt eye[2];
+    WORD shx, shy;                      /* shadow offset, 1/16 px */
+    UBYTE depth;                        /* 0 (surface) .. DEPTH_LEVELS-1 */
+    UBYTE id;                           /* which koi: its textures */
+    WORD x0, y0, x1, y1;                /* pixel bounds incl. shadow */
+} KoiPose;
+
+enum FloatKind { FL_LEAF, FL_PETAL, FL_PELLET };
+
+typedef struct {
+    WORD x, y;          /* 1/16 px */
+    WORD h;             /* height above the water, 1/16 px; 0 = afloat */
+    UBYTE kind, ang;    /* ang: 0..255 a turn */
+    UBYTE tex, fade;
+} Floater;
+
+typedef struct {
+    WORD x, y, r;       /* 1/16 px */
+    UBYTE strength;     /* 0 strong .. 2 gone */
+    UBYTE pad;
+} Ripple;
+
+typedef struct {
+    ULONG tick;
+    WORD nkoi, nrip, nflt;
+    UBYTE order[MAX_KOI];               /* deepest first */
+    KoiPose koi[MAX_KOI];
+    Ripple rip[MAX_RIPPLES];
+    Floater flt[MAX_FLOATS];
+} World;
+
+/* sim.c */
+void sim_init(ULONG seed);
+void sim_step(void);
+void sim_snapshot(World *w);
+void sim_feed(WORD x, WORD y);          /* pixel coordinates */
+extern UBYTE koi_tex[MAX_KOI][TEX_V * TEX_U];
+extern UBYTE koi_fins[MAX_KOI][4];     /* lut_fin rows: pectoral membrane, ray; tail membrane, ray */
+extern UBYTE float_tex[4][8 * 8];
+
+/* scene.c: draw a world into the chunky frame; returns the tiles the
+ * display buffer two frames back needs refreshed */
+void scene_init(UBYTE *frame, UBYTE *above);
+const UBYTE *scene_render(const World *w);
+
+/* c2p.c */
+void c2p_tiles(const UBYTE *chunky, UBYTE *const *planes, LONG bpr, int depth,
+               const UBYTE *tiles, int yofs, int rows);
+void c2p_full(const UBYTE *chunky, UBYTE *const *planes, LONG bpr, int depth,
+              int yofs, int rows);
+
+/* light.c: the palette at a moment; returns how many RGB triples it wrote
+ * from 'first' */
+int light_compute(ULONG t, int fade, UBYTE *rgb, int *first);
+
+/* fixmath.c */
+#define ANG_BITS 16                     /* binary angle: 65536 a turn */
+extern const WORD sintab[1024];         /* Q14 */
+#define SIN(a) (sintab[((UWORD)(a)) >> 6])
+#define COS(a) (sintab[((UWORD)((a) + 16384)) >> 6])
+ULONG isqrt(ULONG v);
+/* 32x32 to 64-bit multiply, shifted: one muls.l on a 68020 */
+#define MULSHR(a, b, s) ((LONG)(((long long)(a) * (b)) >> (s)))
+UWORD iatan2(LONG y, LONG x);
+ULONG rnd(void);
+void rnd_seed(ULONG s);
+#define RND(n) ((WORD)(rnd() % (ULONG)(n)))
+
+#endif
