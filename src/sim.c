@@ -11,6 +11,7 @@
 #define SPOUT_X 53
 #define SPOUT_Y 58
 #define WAVE_K  5400                    /* phase lag per joint: ~1 wave a body */
+#define WANDER_STEP (SIM_DT == 1 ? 40 : SIM_DT == 2 ? 57 : 80)   /* 40 sqrt(SIM_DT) */
 
 enum Variety {
     KOHAKU, SANKE, SHOWA, TANCHO, YAMABUKI, PLATINUM, ASAGI, CHAGOI, KUJAKU,
@@ -21,14 +22,17 @@ typedef struct {
     LONG x[NJ], y[NJ];      /* spine, 1/256 px */
     UWORD heading;          /* binary angle */
     WORD turn, wander;      /* binary angle per tick */
-    LONG speed, cruise;     /* 1/256 px per tick */
+    WORD speed, cruise;     /* 1/256 px per tick */
     UWORD phase, finPhase;
-    LONG amp;               /* tail beat, 1/256 px */
+    WORD amp;               /* tail beat, 1/256 px */
     WORD effort;            /* 0..256 */
     WORD depth, depthGoal;  /* 0 surface .. 256 floor */
     LONG seg;               /* joint spacing, 1/256 px */
-    LONG invSeg2;           /* 2^40 / seg^2 */
+    UWORD seg4sq;           /* (seg in 1/16 px)^2 */
+    WORD invSeg;            /* 2^22 / seg4sq */
+    WORD invSpan;           /* 2^23 / seg: dx * this >> 16 = dx / 2seg, 1/256 */
     WORD len;               /* nose to tail tip, px */
+    WORD tailLen, finLen;   /* 1/16 px */
     WORD w[NJ];             /* half widths, 1/16 px */
     WORD mood;              /* ticks to the next change of pace */
     WORD surface;           /* ticks left nosing the surface */
@@ -67,7 +71,10 @@ UBYTE float_tex[4][8 * 8];
 
 /* half width along the spine, 1/256 of the widest */
 static const UWORD wprof[NJ] = { 160, 212, 244, 256, 252, 238, 216, 186, 152, 118, 90, 70 };
-static UBYTE env[NJ];
+static WORD env[NJ];
+/* 1/sqrt(r) at the middle of each 4/256 of r (r and result 1/256), to
+ * 0.4% near 1: the spine's spacing, for joints up to twice it off */
+static WORD rsq[256];
 
 /* clicks arrive from another task: a lock-free single-writer ring */
 #define FEEDQ 8
@@ -227,7 +234,13 @@ static void gen_koi(int i, int variety, ULONG s)
     int metallic = variety == YAMABUKI || variety == PLATINUM || variety == KUJAKU;
     int headred = RND(10) < 7, thresh = 118 + RND(30);
 
-    for (v = 0; v < TEX_V; v++) {
+#ifdef KOI_ECS
+    /* the ECS build paints koi with its own patches (draw_ecs.c) */
+    v = TEX_V;
+#else
+    v = 0;
+#endif
+    for (; v < TEX_V; v++) {
         for (u = 0; u < TEX_U; u++) {
             int t = v * 2 - 15, at = t < 0 ? -t : t;
             int shade = shade_v[v], pig = PIG_WHITE;
@@ -379,7 +392,11 @@ static void init_koi(int i, int variety)
     if (variety == TANCHO)
         k->len = 50;
     k->seg = (LONG)k->len * 256 * 73 / 100 / (NJ - 1);
-    k->invSeg2 = (LONG)((1LL << 40) / ((long long)k->seg * k->seg));
+    k->seg4sq = (UWORD)((k->seg >> 4) * (k->seg >> 4));
+    k->invSeg = (WORD)((1L << 22) / k->seg4sq);
+    k->invSpan = (WORD)((1L << 23) / k->seg);
+    k->tailLen = k->len * 16 * 24 / 100;
+    k->finLen = k->len * 16 * 17 / 100;
     wmax = k->len * 16 * (108 + RND(18)) / 1000;
     for (j = 0; j < NJ; j++)
         k->w[j] = wmax * wprof[j] >> 8;
@@ -403,17 +420,20 @@ static void koi_step(int idx)
 {
     Koi *k = &koi[idx];
     LONG hx = k->x[0], hy = k->y[0];
-    LONG cs = COS(k->heading), sn = SIN(k->heading);
+    WORD cs = COS(k->heading), sn = SIN(k->heading);
+    WORD ahead = 13 + (k->speed >> 5);
     LONG want = k->wander;
-    int ahead = 13 + (int)(k->speed >> 5), fa, fh, j, i;
+    int fa, fh, j, i;
+    BOOL leader = UMOD16(idx, 3) == 0;
 
     /* on the stream: follow its middle from point to point */
     if (k->state != K_HOME) {
         int w = k->wp;
-        LONG dx = (((LONG)route[w][0] << 8) - hx) >> 8, dy = (((LONG)route[w][1] << 8) - hy) >> 8;
+        WORD dx = (WORD)((((LONG)route[w][0] << 8) - hx) >> 8);
+        WORD dy = (WORD)((((LONG)route[w][1] << 8) - hy) >> 8);
         /* the stream runs west to east, so a point counts as passed once
          * the koi is level with it: no circling a point it can't hit */
-        if (dx * dx + dy * dy < 20 * 20 || (k->state == K_OUT ? dx < 6 : dx > -6)) {
+        if (MULS16(dx, dx) + MULS16(dy, dy) < 20 * 20 || (k->state == K_OUT ? dx < 6 : dx > -6)) {
             if (k->state == K_OUT && w < 3)
                 k->wp++;
             else if (k->state == K_IN && w > 0)
@@ -424,7 +444,7 @@ static void koi_step(int idx)
                 k->mood = 0;
             }
         }
-        want = (WORD)(iatan2(dy, dx) - k->heading) / 3;
+        want = DIVS16((WORD)(iatan2(dy, dx) - k->heading), 3);
         k->target = -1;
         k->hunger = 0;
         k->surface = 0;
@@ -437,18 +457,21 @@ static void koi_step(int idx)
 
     /* the bank: look ahead, turn toward open water (not on the stream,
      * where the screen's edge would turn travellers back) */
-    fa = field_at(hx + ((cs * ahead) >> 6), hy + ((sn * ahead) >> 6));
-    fh = field_at(hx, hy);
-    if ((fa < 24 || fh < 14) && !(k->state != K_HOME && hx > (226L << 8))) {
-        int f = fa < fh ? fa : fh;
-        WORD diff = (WORD)(field_away(hx + ((cs * ahead) >> 6), hy + ((sn * ahead) >> 6)) - k->heading);
-        LONG push = (LONG)(24 - f) * 46;
-        LONG steer = diff / 5;
-        if (push < 0)
-            push = 0;
-        want = want * (f > 0 ? f : 0) / 24 + clampw(steer, push);
-        if (f < 6 && k->cruise > 70)
-            k->cruise -= 4;
+    {
+        LONG ax = hx + ((MULS16(cs, ahead)) >> 6), ay = hy + ((MULS16(sn, ahead)) >> 6);
+        fa = field_at(ax, ay);
+        fh = field_at(hx, hy);
+        if ((fa < 24 || fh < 14) && !(k->state != K_HOME && hx > (226L << 8))) {
+            WORD f = fa < fh ? fa : fh;
+            WORD diff = (WORD)(field_away(ax, ay) - k->heading);
+            LONG push = (LONG)(24 - f) * 46;
+            if (push < 0)
+                push = 0;
+            /* want is no more than a steer to the next waypoint here */
+            want = DIVS16(MULS16(want, f > 0 ? f : 0), 24) + clampw(DIVS16(diff, 5), push);
+            if (f < 6 && k->cruise > 70)
+                k->cruise -= 4 * SIM_DT;
+        }
     }
 
     /* the others: give way, and sometimes fall in behind */
@@ -462,35 +485,37 @@ static void koi_step(int idx)
         if (dz < 0)
             dz = -dz;
         for (jj = 0; jj < NJ; jj += 4) {
-            LONG dx = (o->x[jj] - hx) >> 8, dy = (o->y[jj] - hy) >> 8;
-            LONG R = (k->len + o->len) / 4 + 8, d2;
+            WORD dx = (WORD)((o->x[jj] - hx) >> 8), dy = (WORD)((o->y[jj] - hy) >> 8);
+            WORD R = ((k->len + o->len) >> 2) + 8;
+            LONG d2;
             if (dx > R || dx < -R || dy > R || dy < -R)
                 continue;
-            d2 = dx * dx + dy * dy;
-            if (d2 < R * R) {
+            d2 = MULS16(dx, dx) + MULS16(dy, dy);
+            if (d2 < MULS16(R, R)) {
                 WORD rel = (WORD)(iatan2(dy, dx) - k->heading);
                 if (rel > -14000 && rel < 14000) {
                     /* at different depths they can pass over each other */
-                    LONG d = isqrt(d2);
-                    want += (rel > 0 ? -1 : 1) * (R - d) * (dz < 80 ? 40 : 14);
+                    WORD gap = R - (WORD)isqrt(d2);
+                    LONG push = dz < 80 ? gap * 40 : gap * 14;
+                    want += rel > 0 ? -push : push;
                     if (k->speed > 60)
-                        k->speed -= 2;
+                        k->speed -= 2 * SIM_DT;
                 }
             }
         }
-        if (k->state == K_HOME && k->target < 0 && (idx % 3) == 0 && ((tick + idx) & 3) == 0) {
-            LONG dx = (o->x[0] - hx) >> 8, dy = (o->y[0] - hy) >> 8;
-            if (dx < 70 && dx > -70 && dy < 70 && dy > -70 && dx * dx + dy * dy < 70 * 70) {
+        if (k->state == K_HOME && k->target < 0 && leader && ((tick + idx) & (4 / SIM_DT - 1)) == 0) {
+            WORD dx = (WORD)((o->x[0] - hx) >> 8), dy = (WORD)((o->y[0] - hy) >> 8);
+            if (dx < 70 && dx > -70 && dy < 70 && dy > -70 && MULS16(dx, dx) + MULS16(dy, dy) < 70 * 70) {
                 WORD rel = (WORD)(iatan2(dy, dx) - k->heading);
                 if (rel > -6000 && rel < 6000)
-                    want += (WORD)(o->heading - k->heading) / 24;
+                    want += DIVS16((WORD)(o->heading - k->heading), 24);
             }
         }
     }
 
     /* somewhere to go: an open patch of water, changed now and then, so
      * the koi use the whole pond instead of trailing round its edge */
-    if (--k->roam <= 0) {
+    if ((k->roam -= SIM_DT) <= 0) {
         /* of a few open spots, the one furthest from the other koi */
         LONG best = -1;
         int tries;
@@ -500,9 +525,10 @@ static void koi_step(int idx)
             if (field_at(x, y) < 22)
                 continue;
             for (j = 0; j < nkoi; j++) {
-                LONG dx = (koi[j].x[0] - x) >> 8, dy = (koi[j].y[0] - y) >> 8;
-                if (j != idx && koi[j].state != K_AWAY && dx * dx + dy * dy < near)
-                    near = dx * dx + dy * dy;
+                WORD dx = (WORD)((koi[j].x[0] - x) >> 8), dy = (WORD)((koi[j].y[0] - y) >> 8);
+                LONG d2 = MULS16(dx, dx) + MULS16(dy, dy);
+                if (j != idx && koi[j].state != K_AWAY && d2 < near)
+                    near = d2;
             }
             if (near > best) {
                 best = near;
@@ -513,22 +539,22 @@ static void koi_step(int idx)
         k->roam = 300 + RND(600);
     }
     if (k->target < 0 && k->state == K_HOME) {
-        LONG dx = (k->gx - hx) >> 8, dy = (k->gy - hy) >> 8;
-        if (dx * dx + dy * dy > 30 * 30)
-            want += (WORD)(iatan2(dy, dx) - k->heading) / 20;
+        WORD dx = (WORD)((k->gx - hx) >> 8), dy = (WORD)((k->gy - hy) >> 8);
+        if (MULS16(dx, dx) + MULS16(dy, dy) > 30 * 30)
+            want += DIVS16((WORD)(iatan2(dy, dx) - k->heading), 20);
         else
             k->roam = 0;
     }
 
     /* food */
     if (k->hunger > 0)
-        k->hunger--;
-    if (k->target < 0 && k->hunger > 0 && (tick + idx) % 12 == 0) {
+        k->hunger -= SIM_DT;
+    if (k->target < 0 && k->hunger > 0 && UMOD16((UWORD)tick + idx, 12 / SIM_DT) == 0) {
         LONG best = 170L * 170;
         for (i = 0; i < nflt; i++) {
             if (flt[i].kind == FL_PELLET && flt[i].h == 0) {
-                LONG dx = ((LONG)flt[i].x >> 4) - (hx >> 8), dy = ((LONG)flt[i].y >> 4) - (hy >> 8);
-                LONG d2 = dx * dx + dy * dy;
+                WORD dx = (flt[i].x >> 4) - (WORD)(hx >> 8), dy = (flt[i].y >> 4) - (WORD)(hy >> 8);
+                LONG d2 = MULS16(dx, dx) + MULS16(dy, dy);
                 if (d2 < best) {
                     best = d2;
                     k->target = i;
@@ -538,11 +564,13 @@ static void koi_step(int idx)
     }
     if (k->target >= 0) {
         Floater *f = &flt[k->target];
-        LONG nx = hx + ((cs * (k->w[0] >> 4)) >> 6), ny = hy + ((sn * (k->w[0] >> 4)) >> 6);
+        WORD snout = k->w[0] >> 4;
+        LONG nx = hx + ((MULS16(cs, snout)) >> 6), ny = hy + ((MULS16(sn, snout)) >> 6);
         LONG dx = ((LONG)f->x << 4) - nx, dy = ((LONG)f->y << 4) - ny;
         WORD diff = (WORD)(iatan2(dy, dx) - k->heading);
-        LONG d = isqrt((ULONG)((dx >> 4) * (dx >> 4) + (dy >> 4) * (dy >> 4))) >> 4;
-        want = diff / 3;
+        WORD dx4 = (WORD)(dx >> 4), dy4 = (WORD)(dy >> 4);
+        LONG d = isqrt((ULONG)(MULS16(dx4, dx4) + MULS16(dy4, dy4))) >> 4;
+        want = DIVS16(diff, 3);
         k->cruise = d > 30 ? 190 : 90;
         k->depthGoal = 0;
         if (d < 3 && k->depth < 50) {
@@ -557,20 +585,21 @@ static void koi_step(int idx)
     }
 
     /* steering and pace */
-    k->wander += RND(81) - 40;
-    k->wander -= k->wander >> 6;
+    /* a random walk: two ticks' steps add up to sqrt 2 of one */
+    k->wander += RND(2 * WANDER_STEP + 1) - WANDER_STEP;
+    k->wander -= (k->wander * SIM_DT) >> 6;
     k->wander = clampw(k->wander, 380);
     /* a koi can't turn tighter than about a third of its length */
     {
         LONG lim = 110 + k->speed * 2 + (fh < 6 ? 300 : 0) + (k->state != K_HOME ? 200 : 0);
-        k->turn += (WORD)((clampw(want, lim) - k->turn) >> 3);
+        k->turn += (WORD)(((clampw(want, lim) - k->turn) * SIM_DT) >> 3);
         k->turn = clampw(k->turn, lim);
     }
-    k->heading += k->turn;
+    k->heading += k->turn * SIM_DT;
 
     if (k->state != K_HOME) {
         k->cruise = 240;        /* a quick dash along the stream */
-    } else if (--k->mood <= 0 && k->target < 0) {
+    } else if ((k->mood -= SIM_DT) <= 0 && k->target < 0) {
         int r = RND(100);
         if (r < 45) {
             k->cruise = 36 + RND(40);
@@ -583,29 +612,35 @@ static void koi_step(int idx)
             k->mood = 35 + RND(30);
         }
     }
-    k->speed += (k->cruise - k->speed) / 24;
+    k->speed += DIVS16((k->cruise - k->speed) * SIM_DT, 24);
 
     {
-        LONG e = k->cruise * 256 / 300 + (k->cruise > k->speed ? (k->cruise - k->speed) * 5 : 0) +
-                 (k->turn < 0 ? -k->turn : k->turn) / 6;
-        LONG goal;
+        LONG e = DIVS16((LONG)k->cruise << 8, 300) +
+                 (k->cruise > k->speed ? (k->cruise - k->speed) * 5 : 0) +
+                 DIVS16(k->turn < 0 ? -k->turn : k->turn, 6);
+        WORD goal;
         if (e > 256)
             e = 256;
         k->effort = (WORD)e;
-        goal = (LONG)k->len * (7 + 22 * e / 256);
-        k->amp += (goal - k->amp) / 14;
+        goal = (WORD)((LONG)k->len * (WORD)(7 + ((22 * (WORD)e) >> 8)));
+        k->amp += DIVS16((goal - k->amp) * SIM_DT, 14);
     }
-    k->phase += 560 + (k->speed * 9) + k->effort * 2;
-    k->finPhase += k->speed < 150 ? 1500 - k->speed * 5 : 750;
+    k->phase += (560 + k->speed * 9 + k->effort * 2) * SIM_DT;
+    k->finPhase += (k->speed < 150 ? 1500 - k->speed * 5 : 750) * SIM_DT;
 
     /* depth: drift between levels, sometimes nose the surface */
-    if (k->depth != k->depthGoal && (k->target >= 0 || (tick & 1))) {
-        int step = k->target >= 0 ? 3 : 1, dd = k->depthGoal - k->depth;
+    /* a level every other tick, or three a tick when food calls */
+    if (k->depth != k->depthGoal && (k->target >= 0 || SIM_DT > 1 || (tick & 1))) {
+        int step = k->target >= 0 ? 3 * SIM_DT : (SIM_DT + 1) / 2, dd = k->depthGoal - k->depth;
         k->depth += dd > step ? step : dd < -step ? -step : dd;
     }
     if (k->surface > 0) {
-        if (--k->surface % 34 == 0) {
-            ripple(hx + ((cs * (k->w[0] >> 4)) >> 6), hy + ((sn * (k->w[0] >> 4)) >> 6), 9 + RND(5));
+        k->surface -= SIM_DT;
+        if (k->surface < 0)
+            k->surface = 0;
+        if (UMOD16(k->surface, 34) < SIM_DT) {
+            WORD snout = k->w[0] >> 4;
+            ripple(hx + ((MULS16(cs, snout)) >> 6), hy + ((MULS16(sn, snout)) >> 6), 9 + RND(5));
             if (RND(3) == 0)
                 sound_event(SND_PLOP, (int)(hx >> 8));
         }
@@ -613,26 +648,33 @@ static void koi_step(int idx)
             k->depthGoal = 70 + RND(170);
     } else if (k->depth < 10 && k->depthGoal == 0 && k->target < 0 && k->hunger <= 0) {
         k->surface = 90 + RND(140);
-    } else if (k->depth == k->depthGoal && RND(1600) == 0) {
+    } else if (k->depth == k->depthGoal && RND(1600 / SIM_DT) == 0) {
         k->depthGoal = RND(4) == 0 ? 0 : 50 + RND(200);
     }
 
     /* the head swims; the body follows at fixed spacing */
-    k->x[0] += (cs * k->speed) >> 14;
-    k->y[0] += (sn * k->speed) >> 14;
+    {
+        WORD step = k->speed * SIM_DT;
+        k->x[0] += (MULS16(cs, step)) >> 14;
+        k->y[0] += (MULS16(sn, step)) >> 14;
+    }
     for (i = 1; i < NJ; i++) {
         LONG dx = k->x[i] - k->x[i - 1], dy = k->y[i] - k->y[i - 1];
-        LONG r = MULSHR(dx * dx + dy * dy, k->invSeg2, 24);   /* (d/seg)^2, 16.16 */
-        if (r > 40000 && r < 100000) {
-            /* the joint is nearly at its spacing: one Newton step for seg/d */
-            LONG f = (3 * 65536 - r) >> 1;
-            k->x[i] = k->x[i - 1] + MULSHR(dx, f, 16);
-            k->y[i] = k->y[i - 1] + MULSHR(dy, f, 16);
+        WORD dx4 = (WORD)(dx >> 4), dy4 = (WORD)(dy >> 4);
+        ULONG d2 = MULS16(dx4, dx4) + MULS16(dy4, dy4);
+        if (d2 < (ULONG)k->seg4sq * 4 && d2 > (ULONG)k->seg4sq / 16) {
+            /* r = (d/seg)^2, and seg/d from the table, in 16-bit
+             * products a 68000 does natively */
+            WORD r = (WORD)(MULS16(d2, k->invSeg) >> 14);
+            WORD f = rsq[r >> 2];
+            k->x[i] = k->x[i - 1] + (MULS16(dx, f) >> 8);
+            k->y[i] = k->y[i - 1] + (MULS16(dy, f) >> 8);
         } else {
-            LONG d = isqrt((ULONG)(dx * dx + dy * dy));
+            /* well off its spacing: the long way */
+            WORD d = (WORD)isqrt(d2);
             if (d > 0) {
-                k->x[i] = k->x[i - 1] + dx * k->seg / d;
-                k->y[i] = k->y[i - 1] + dy * k->seg / d;
+                k->x[i] = k->x[i - 1] + DIVS16(MULS16(dx4, k->seg), d);
+                k->y[i] = k->y[i - 1] + DIVS16(MULS16(dy4, k->seg), d);
             }
         }
     }
@@ -648,10 +690,10 @@ static void floats_step(void)
         LONG x = (LONG)f->x << 4, y = (LONG)f->y << 4;
         if (f->h > 0) {
             /* falling: sway and spin down to the water */
-            f->h -= f->kind == FL_PELLET ? 6 : 3;
+            f->h -= (f->kind == FL_PELLET ? 6 : 3) * SIM_DT;
             if (f->kind != FL_PELLET) {
-                f->x += SIN((UWORD)(tick * 900 + i * 7000)) >> 13;
-                f->ang += 3;
+                f->x += (SIN((UWORD)(MULS16(tick, 900 * SIM_DT) + MULS16(i, 7000))) >> 13) * SIM_DT;
+                f->ang += 3 * SIM_DT;
             }
             if (f->h <= 0) {
                 f->h = 0;
@@ -666,18 +708,17 @@ static void floats_step(void)
         } else {
             /* afloat: a slow circulation round the pond, pushed off the
              * spout's corner */
-            LONG cx = x - (150L << 8), cy = y - (126L << 8);
-            LONG d = isqrt((ULONG)((cx >> 8) * (cx >> 8) + (cy >> 8) * (cy >> 8))) + 1;
-            LONG vx = -cy / d, vy = cx / d;             /* unit, 1/256 */
+            UWORD a = iatan2(y - (126L << 8), x - (150L << 8));
+            LONG vx = -(SIN(a) >> 6), vy = COS(a) >> 6;     /* unit, 1/256 */
             if (field_at(x + vx * 12, y + vy * 12) > 3) {
                 /* ~0.04 px a tick, dithered onto the 1/16 px grid */
-                f->x += (WORD)((vx * 164 + (LONG)(rnd() & 0xffff)) >> 16);
-                f->y += (WORD)((vy * 164 + (LONG)(rnd() & 0xffff)) >> 16);
+                f->x += (WORD)((MULS16(vx, 164 * SIM_DT) + (LONG)(rnd() & 0xffff)) >> 16);
+                f->y += (WORD)((MULS16(vy, 164 * SIM_DT) + (LONG)(rnd() & 0xffff)) >> 16);
             }
-            if ((tick + i) % 97 == 0)
+            if (UMOD16((UWORD)tick + i, 97 / SIM_DT) == 0)
                 f->ang += RND(3) - 1;
         }
-        if (fltLife[i] > 0 && --fltLife[i] < 60)
+        if (fltLife[i] > 0 && (fltLife[i] -= SIM_DT) < 60)
             f->fade = 1;
         if (fltLife[i] <= 0) {
             drop_float(i);
@@ -688,7 +729,7 @@ static void floats_step(void)
 
 static void spawn(void)
 {
-    if (--nextLeaf <= 0) {
+    if ((nextLeaf -= SIM_DT) <= 0) {
         int tries;
         nextLeaf = 260 + RND(500);
         for (tries = 0; tries < 10; tries++) {
@@ -699,7 +740,7 @@ static void spawn(void)
             }
         }
     }
-    if (--nextPetal <= 0) {
+    if ((nextPetal -= SIM_DT) <= 0) {
         static const WORD from[4][2] = { { 22, 150 }, { 100, 22 }, { 190, 236 }, { 290, 132 } };
         int b = RND(4);
         LONG x = (LONG)(from[b][0] + RND(13) - 6) << 8, y = (LONG)(from[b][1] + RND(13) - 6) << 8;
@@ -709,7 +750,7 @@ static void spawn(void)
     }
     /* a drop from the bamboo spout every few seconds, now and then a
      * second close behind it */
-    if (--nextSpout <= 0) {
+    if ((nextSpout -= SIM_DT) <= 0) {
         static UBYTE twice;
         twice = !twice && RND(4) == 0;
         nextSpout = twice ? 9 + RND(8) : 125 + RND(225);
@@ -733,6 +774,8 @@ void sim_init(ULONG seed)
     rnd_seed(seed);
     for (i = 0; i < NJ; i++)
         env[i] = 24 + 232 * i * i / ((NJ - 1) * (NJ - 1));
+    for (i = 0; i < 256; i++)
+        rsq[i] = (WORD)(65536L / (LONG)isqrt((ULONG)(i * 4 + 2) << 8));
     nkoi = MAX_KOI;
     for (i = 0; i < nkoi; i++)
         init_koi(i, cast[i]);
@@ -750,6 +793,11 @@ void sim_set_count(int n)
     for (i = n; i < nkoi; i++)
         koi[i].state = K_AWAY;
     wantKoi = n;
+}
+
+int sim_variety(int i)
+{
+    return koi[i].variety;
 }
 
 void sim_census(int *home, int *coming, int *going)
@@ -794,7 +842,7 @@ static void arrive(Koi *k)
 static void traffic(void)
 {
     int i, home = 0, away = 0, pick = -1;
-    if (--nextMove > 0)
+    if ((nextMove -= SIM_DT) > 0)
         return;
     for (i = 0; i < nkoi; i++) {
         if (koi[i].state == K_HOME || koi[i].state == K_IN)
@@ -821,9 +869,10 @@ static void traffic(void)
         LONG best = 0x7fffffff;
         for (i = 0; i < nkoi; i++)
             if (koi[i].state == K_HOME || koi[i].state == K_IN) {
-                LONG dx = (koi[i].x[0] >> 8) - route[0][0], dy = (koi[i].y[0] >> 8) - route[0][1];
-                if (dx * dx + dy * dy < best) {
-                    best = dx * dx + dy * dy;
+                WORD dx = (WORD)(koi[i].x[0] >> 8) - route[0][0], dy = (WORD)(koi[i].y[0] >> 8) - route[0][1];
+                LONG d2 = MULS16(dx, dx) + MULS16(dy, dy);
+                if (d2 < best) {
+                    best = d2;
                     pick = i;
                 }
             }
@@ -846,7 +895,7 @@ void sim_step(void)
             koi_step(i);
     for (i = 0; i < nrip; i++) {
         Rip *r = &rip[i];
-        r->r += 9;
+        r->r += 9 * SIM_DT;
         if (r->r > r->max) {
             rip[i--] = rip[--nrip];
         }
@@ -856,7 +905,10 @@ void sim_step(void)
     dragon_step(tick);
 }
 
-/* ------------------------------------------------------------ poses */
+/* ------------------------------------------------------------ poses
+ *
+ * A pose is built for every frame drawn, so its sums keep to products of
+ * two 16-bit numbers: one muls.w each on a 68000. */
 
 static Pt pt(LONG x, LONG y)            /* 1/256 px to 1/16 px */
 {
@@ -866,76 +918,93 @@ static Pt pt(LONG x, LONG y)            /* 1/256 px to 1/16 px */
     return p;
 }
 
-static void unit(LONG dx, LONG dy, LONG *ux, LONG *uy)   /* to 1/256 */
-{
-    UWORD a = iatan2(dy, dx);
-    *ux = COS(a) >> 6;
-    *uy = SIN(a) >> 6;
-}
-
 /* a point at binary angle a and distance r (1/16 px) from p (1/256 px) */
-static Pt polar(LONG px, LONG py, UWORD a, LONG r)
+static Pt polar(LONG px, LONG py, UWORD a, WORD r)
 {
-    return pt(px + ((COS(a) * r) >> 10), py + ((SIN(a) * r) >> 10));
+    return pt(px + (MULS16(COS(a), r) >> 10), py + (MULS16(SIN(a), r) >> 10));
 }
 
-static void fan(Fan *f, LONG f0x, LONG f0y, LONG f1x, LONG f1y, UWORD dir, int side,
-                WORD step, LONG len, const UWORD *shape)
+/* a fin from its root f0-f1, its rays fanned 'step' either side of 'dir' */
+static void fan(Fan *f, LONG f0x, LONG f0y, LONG f1x, LONG f1y, UWORD dir, WORD step,
+                WORD len, const WORD *shape)
 {
-    int k;
-    LONG mx = (f0x + f1x) / 2, my = (f0y + f1y) / 2;
-    for (k = 0; k < FIN_K; k++) {
-        f->base[k] = pt(f0x + (f1x - f0x) * k / (FIN_K - 1), f0y + (f1y - f0y) * k / (FIN_K - 1));
-        f->tip[k] = polar(mx, my, (UWORD)(dir + side * (FIN_K - 1 - 2 * k) * step / 2), len * shape[k] >> 8);
-    }
+    LONG mx = (f0x + f1x) >> 1, my = (f0y + f1y) >> 1;
+    f->base[0] = pt(f0x, f0y);
+    f->base[1] = pt(mx, my);
+    f->base[2] = pt(f1x, f1y);
+    f->tip[0] = polar(mx, my, (UWORD)(dir + step), (WORD)((len * shape[0]) >> 8));
+    f->tip[1] = polar(mx, my, dir, (WORD)((len * shape[1]) >> 8));
+    f->tip[2] = polar(mx, my, (UWORD)(dir - step), (WORD)((len * shape[2]) >> 8));
 }
 
 static void build_pose(int idx, KoiPose *p)
 {
-    static const UWORD pec_shape[FIN_K] = { 244, 256, 196 };
-    static const UWORD pel_shape[FIN_K] = { 240, 256, 180 };
-    static const UWORD tail_shape[TAIL_K] = { 256, 208, 208, 256 };
+    static const WORD pec_shape[FIN_K] = { 244, 256, 196 };
+    static const WORD tail_shape[TAIL_K] = { 256, 208, 208, 256 };
+    static const WORD third[TAIL_K] = { 0, 85, 171, 256 };     /* i / 3, 1/256 */
     Koi *k = &koi[idx];
-    LONG px[NJ], py[NJ], tx[NJ], ty[NJ];
-    LONG ux, uy;
-    int i, s, n;
+    LONG px[NJ], py[NJ];
+    WORD tx[NJ], ty[NJ], ux, uy, amp = k->amp;
+    UWORD ph = k->phase;
+    int i, s;
+#ifndef KOI_ECS
+    int n;
     WORD minx, miny, maxx, maxy;
+#endif
 
-    /* the swimming wave across the dragged spine */
-    for (i = 0; i < NJ; i++) {
+    /* the swimming wave across the dragged spine. The chain keeps its
+     * joints seg apart, so a tangent spanning two of them is near 2seg
+     * long, one at an end seg: scaled by that, it is a unit vector,
+     * short only by the cosine of half a bend */
+    for (i = 0; i < NJ; i++, ph -= WAVE_K) {
         int a = i == 0 ? 0 : i - 1, b = i == NJ - 1 ? NJ - 1 : i + 1;
-        LONG off;
-        unit(k->x[a] - k->x[b], k->y[a] - k->y[b], &ux, &uy);
-        off = ((k->amp * env[i]) >> 8) * SIN((UWORD)(k->phase - i * WAVE_K)) >> 14;
-        px[i] = k->x[i] + (uy * off >> 8);
-        py[i] = k->y[i] - (ux * off >> 8);
+        WORD e = (WORD)(MULS16(amp, env[i]) >> 8);
+        WORD off = (WORD)(MULS16(e, SIN(ph)) >> 14);
+        WORD inv = b - a == 2 ? k->invSpan : k->invSpan * 2;
+        ux = (WORD)(MULS16(k->x[a] - k->x[b], inv) >> 16);
+        uy = (WORD)(MULS16(k->y[a] - k->y[b], inv) >> 16);
+        px[i] = k->x[i] + (MULS16(uy, off) >> 8);
+        py[i] = k->y[i] - (MULS16(ux, off) >> 8);
     }
+    /* the waved spine's tangents the same way, with one Newton step for
+     * the length the wave's slope adds */
     for (i = 0; i < NJ; i++) {
         int a = i == 0 ? 0 : i - 1, b = i == NJ - 1 ? NJ - 1 : i + 1;
-        LONG nx, ny, w = k->w[i];
-        unit(px[a] - px[b], py[a] - py[b], &tx[i], &ty[i]);
-        nx = ty[i];
-        ny = -tx[i];
+        WORD nx, ny, mtx, r, f;
+        WORD inv = b - a == 2 ? k->invSpan : k->invSpan * 2;
+        ux = (WORD)(MULS16(px[a] - px[b], inv) >> 16);
+        uy = (WORD)(MULS16(py[a] - py[b], inv) >> 16);
+        r = (WORD)((MULS16(ux, ux) + MULS16(uy, uy)) >> 8);
+        f = (768 - (r < 640 ? r : 640)) >> 1;
+        tx[i] = (WORD)(MULS16(ux, f) >> 8);
+        ty[i] = (WORD)(MULS16(uy, f) >> 8);
+        mtx = -tx[i];
+        nx = (WORD)(MULS16(ty[i], k->w[i]) >> 8);
+        ny = (WORD)(MULS16(mtx, k->w[i]) >> 8);
         p->c[i] = pt(px[i], py[i]);
-        p->l[i].x = p->c[i].x + (WORD)(nx * w >> 8);
-        p->l[i].y = p->c[i].y + (WORD)(ny * w >> 8);
-        p->r[i].x = p->c[i].x - (WORD)(nx * w >> 8);
-        p->r[i].y = p->c[i].y - (WORD)(ny * w >> 8);
+        p->l[i].x = p->c[i].x + nx;
+        p->l[i].y = p->c[i].y + ny;
+        p->r[i].x = p->c[i].x - nx;
+        p->r[i].y = p->c[i].y - ny;
     }
 
     /* snout and eyes */
     {
-        LONG w0 = k->w[0], nx = ty[0], ny = -tx[0];
-        p->nose.x = p->c[0].x + (WORD)(tx[0] * w0 * 230 >> 16);
-        p->nose.y = p->c[0].y + (WORD)(ty[0] * w0 * 230 >> 16);
-        p->capl.x = p->c[0].x + (WORD)((tx[0] * 160 + nx * 196) * w0 >> 16);
-        p->capl.y = p->c[0].y + (WORD)((ty[0] * 160 + ny * 196) * w0 >> 16);
-        p->capr.x = p->c[0].x + (WORD)((tx[0] * 160 - nx * 196) * w0 >> 16);
-        p->capr.y = p->c[0].y + (WORD)((ty[0] * 160 - ny * 196) * w0 >> 16);
+        WORD w0 = k->w[0], tx0 = tx[0], ty0 = ty[0], nx = ty0, ny = -tx0;
+        WORD w230 = (WORD)((w0 * 230) >> 8), w160 = (WORD)((w0 * 160) >> 8);
+        WORD w196 = (WORD)((w0 * 196) >> 8), w60 = (WORD)((w0 * 60) >> 8);
+        WORD w168 = (WORD)((w0 * 168) >> 8);
+        Pt c = p->c[0];
+        p->nose.x = c.x + (WORD)(MULS16(tx0, w230) >> 8);
+        p->nose.y = c.y + (WORD)(MULS16(ty0, w230) >> 8);
+        p->capl.x = c.x + (WORD)((MULS16(tx0, w160) + MULS16(nx, w196)) >> 8);
+        p->capl.y = c.y + (WORD)((MULS16(ty0, w160) + MULS16(ny, w196)) >> 8);
+        p->capr.x = c.x + (WORD)((MULS16(tx0, w160) - MULS16(nx, w196)) >> 8);
+        p->capr.y = c.y + (WORD)((MULS16(ty0, w160) - MULS16(ny, w196)) >> 8);
         for (s = 0; s < 2; s++) {
-            LONG sg = s ? -1 : 1;
-            p->eye[s].x = p->c[0].x + (WORD)((tx[0] * 60 + sg * nx * 168) * w0 >> 16);
-            p->eye[s].y = p->c[0].y + (WORD)((ty[0] * 60 + sg * ny * 168) * w0 >> 16);
+            WORD e = s ? -w168 : w168;
+            p->eye[s].x = c.x + (WORD)((MULS16(tx0, w60) + MULS16(nx, e)) >> 8);
+            p->eye[s].y = c.y + (WORD)((MULS16(ty0, w60) + MULS16(ny, e)) >> 8);
         }
     }
 
@@ -943,67 +1012,63 @@ static void build_pose(int idx, KoiPose *p)
     {
         int e = NJ - 1;
         UWORD back = iatan2(-ty[e], -tx[e]);
-        LONG lag = (LONG)COS((UWORD)(k->phase - NJ * WAVE_K)) * (k->amp * 150 / k->len) >> 14;
-        LONG spread = 3600 + (256 - k->effort) * 7;
-        LONG tl = (LONG)k->len * 16 * 24 / 100;
-        spread += (spread * SIN((UWORD)(k->phase * 2))) >> 17;
-        back += (WORD)lag;
+        WORD lag = (WORD)(MULS16(COS((UWORD)(k->phase - NJ * WAVE_K)),
+                                 UDIV16(MULS16(amp, 150), k->len)) >> 14);
+        WORD spread = 3600 + (256 - k->effort) * 7, sp3, ang[TAIL_K];
+        WORD ox = (WORD)(MULS16(tx[e], k->w[e]) >> 9), oy = (WORD)(MULS16(ty[e], k->w[e]) >> 9);
+        Pt L = p->l[e], R = p->r[e];
+        spread += (WORD)(MULS16(spread, SIN((UWORD)(k->phase * 2))) >> 17);
+        sp3 = (WORD)(MULS16(spread, 85) >> 8);
+        ang[0] = spread;
+        ang[1] = sp3;
+        ang[2] = -sp3;
+        ang[3] = -spread;
+        back += lag;
         for (i = 0; i < TAIL_K; i++) {
-            LONG bx = ((LONG)p->l[e].x * (TAIL_K - 1 - i) + (LONG)p->r[e].x * i) / (TAIL_K - 1);
-            LONG by = ((LONG)p->l[e].y * (TAIL_K - 1 - i) + (LONG)p->r[e].y * i) / (TAIL_K - 1);
-            p->tbase[i].x = (WORD)bx + (WORD)(tx[e] * k->w[e] >> 9);
-            p->tbase[i].y = (WORD)by + (WORD)(ty[e] * k->w[e] >> 9);
-            p->ttip[i] = polar(px[e], py[e], (UWORD)(back + (TAIL_K - 1 - 2 * i) * spread / (TAIL_K - 1)),
-                               tl * tail_shape[i] >> 8);
+            p->tbase[i].x = L.x + (WORD)(MULS16(R.x - L.x, third[i]) >> 8) + ox;
+            p->tbase[i].y = L.y + (WORD)(MULS16(R.y - L.y, third[i]) >> 8) + oy;
+            p->ttip[i] = polar(px[e], py[e], (UWORD)(back + ang[i]),
+                               (WORD)(MULS16(k->tailLen, tail_shape[i]) >> 8));
         }
     }
 
     /* pectoral fins paddle, spread wide when slow and fold when fast; the
-     * inside fin of a turn opens; pelvic fins trail */
+     * inside fin of a turn opens. (From above, the pelvic fins hide under
+     * the belly.) */
     {
-        LONG slow = k->speed < 200 ? 200 - k->speed : 0;   /* 0..200 */
-        LONG base = 4200 + slow * 34, paddle = 700 + slow * 15;
-        LONG fl = (LONG)k->len * 16 * 17 / 100, pl = (LONG)k->len * 16 * 9 / 100;
+        WORD slow = k->speed < 200 ? 200 - k->speed : 0;      /* 0..200 */
+        WORD base = 4200 + slow * 34, paddle = 700 + slow * 15, tw = k->turn * 3;
         for (s = 0; s < 2; s++) {
-            int side = s ? -1 : 1, a = 2, b = 3;
-            LONG alpha = base + side * -k->turn * 3 +
-                         (paddle * SIN((UWORD)(k->finPhase + s * 16384)) >> 14);
+            const int a = 2, b = 3;
+            WORD alpha = base + (s ? tw : -tw) +
+                         (WORD)(MULS16(paddle, SIN((UWORD)(k->finPhase + s * 16384))) >> 14);
             UWORD back = iatan2(-ty[a], -tx[a]);
-            Pt e0 = side > 0 ? p->l[a] : p->r[a], e1 = side > 0 ? p->l[b] : p->r[b];
+            Pt e0 = s ? p->r[a] : p->l[a], e1 = s ? p->r[b] : p->l[b];
             LONG f0x = ((LONG)e0.x * 13 + p->c[a].x * 3) / 16 << 4;
             LONG f0y = ((LONG)e0.y * 13 + p->c[a].y * 3) / 16 << 4;
             LONG f1x = ((LONG)e0.x * 6 + (LONG)e1.x * 6 + p->c[a].x * 4) / 16 << 4;
             LONG f1y = ((LONG)e0.y * 6 + (LONG)e1.y * 6 + p->c[a].y * 4) / 16 << 4;
             if (alpha < 1500)
                 alpha = 1500;
-            fan(&p->fin[s], f0x, f0y, f1x, f1y, (UWORD)(back + side * alpha), side, 3400, fl,
-                pec_shape);
-            a = 6;
-            b = 7;
-            back = iatan2(-ty[a], -tx[a]);
-            e0 = side > 0 ? p->l[a] : p->r[a];
-            e1 = side > 0 ? p->l[b] : p->r[b];
-            f0x = ((LONG)e0.x * 12 + p->c[a].x * 4) / 16 << 4;
-            f0y = ((LONG)e0.y * 12 + p->c[a].y * 4) / 16 << 4;
-            f1x = ((LONG)e1.x * 12 + p->c[b].x * 4) / 16 << 4;
-            f1y = ((LONG)e1.y * 12 + p->c[b].y * 4) / 16 << 4;
-            alpha = 5200 + (500 * SIN((UWORD)(k->finPhase * 2 + s * 20000)) >> 14);
-            fan(&p->fin[2 + s], f0x, f0y, f1x, f1y, (UWORD)(back + side * alpha), side, 2400, pl,
-                pel_shape);
+            fan(&p->fin[s], f0x, f0y, f1x, f1y, (UWORD)(back + (s ? -alpha : alpha)),
+                s ? -3400 : 3400, k->finLen, pec_shape);
         }
     }
 
     /* shadow on the floor: further off the deeper the water under the
      * fish and the nearer it swims to the surface */
     {
-        LONG h = (LONG)depth_at(k->x[3], k->y[3]) * (256 - k->depth) >> 8;
-        p->shx = (WORD)(16 + (h * 118 >> 8));
-        p->shy = (WORD)(22 + (h * 160 >> 8));
+        WORD h = (WORD)(MULS16(depth_at(k->x[3], k->y[3]), 256 - k->depth) >> 8);
+        p->shx = 16 + (WORD)(MULS16(h, 118) >> 8);
+        p->shy = 22 + (WORD)(MULS16(h, 160) >> 8);
     }
-    p->depth = (UBYTE)(k->depth < 36 ? 0 : k->depth * DEPTH_LEVELS / 257);
+    /* depth * DEPTH_LEVELS / 257, without the divide */
+    p->depth = (UBYTE)(k->depth < 36 ? 0 : MULS16(k->depth, DEPTH_LEVELS * 255) >> 16);
     p->id = idx;
 
-    /* bounds of everything drawn, and the shadow */
+#ifndef KOI_ECS
+    /* bounds of everything drawn, and the shadow (the ECS painter's
+     * blitter fills find their own) */
     minx = maxx = p->nose.x;
     miny = maxy = p->nose.y;
 #define GROW(q) do { if ((q).x < minx) minx = (q).x; if ((q).x > maxx) maxx = (q).x; \
@@ -1014,7 +1079,7 @@ static void build_pose(int idx, KoiPose *p)
     }
     for (i = 0; i < TAIL_K; i++)
         GROW(p->ttip[i]);
-    for (n = 0; n < 4; n++)
+    for (n = 0; n < 2; n++)
         for (i = 0; i < FIN_K; i++)
             GROW(p->fin[n].tip[i]);
 #undef GROW
@@ -1022,6 +1087,7 @@ static void build_pose(int idx, KoiPose *p)
     p->y0 = (miny >> 4) - 1;
     p->x1 = ((maxx + p->shx) >> 4) + 2;
     p->y1 = ((maxy + p->shy) >> 4) + 2;
+#endif
 }
 
 void sim_snapshot(World *w)

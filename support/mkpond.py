@@ -4,6 +4,7 @@ palette, the blend tables the renderer looks colours up in, and the field
 the koi steer by.
 
 Usage: mkpond.py <out.c> [preview.png]
+       mkpond.py --ecs <out.c> [preview.png]   (sliced EHB, mkpond_ecs.py)
 
 Everything is procedural and seeded, so the output is reproducible. The
 garden is painted supersampled in floating point, then quantised: a fixed
@@ -863,6 +864,25 @@ caustic = (CSTR > 0.42) & inside & ~above & (LIGHTMAP > 0.88) & (depth > 0.04)
 zone = np.clip((depth * CAUSTIC_ZONES * 1.15).astype(int), 0, CAUSTIC_ZONES - 1)
 cphase = np.clip((CPHASE * CAUSTIC_PHASES).astype(int), 0, CAUSTIC_PHASES - 1)
 
+# ---------------------------------------------------------------- swim field
+
+fh, fw = H // FIELD, W // FIELD
+field = np.zeros((fh, fw), dtype=np.int64)
+fdepth = np.zeros((fh, fw), dtype=np.int64)
+for j in range(fh):
+    for i in range(fw):
+        x, y = i * FIELD + FIELD // 2, j * FIELD + FIELD // 2
+        s = sdf[y, x]
+        s = min(s, x - 4, W - 5 - x, y - 4, H - 5 - y)
+        field[j, i] = int(np.clip(round(s), -127, 127))
+        fdepth[j, i] = int(np.clip(round(depth[y, x] * 255), 0, 255))
+
+# the ECS build quantises the same painting its own way
+if "--ecs" in sys.argv:
+    import mkpond_ecs
+    mkpond_ecs.run(globals(), [a for a in sys.argv[1:] if a != "--ecs"])
+    sys.exit(0)
+
 # ---------------------------------------------------------------- palette
 
 
@@ -1041,19 +1061,6 @@ for col, am, ar in FIN_TINTS:
     lut_fin.append(lut(lambda c: mix(c, rgb(*col), am)))
     lut_fin.append(lut(lambda c: mix(c, rgb(*col), ar)))
 misc = [int(nearest(rgb(*c), STATIC)[0]) for c in MISC]
-
-# ---------------------------------------------------------------- swim field
-
-fh, fw = H // FIELD, W // FIELD
-field = np.zeros((fh, fw), dtype=np.int64)
-fdepth = np.zeros((fh, fw), dtype=np.int64)
-for j in range(fh):
-    for i in range(fw):
-        x, y = i * FIELD + FIELD // 2, j * FIELD + FIELD // 2
-        s = sdf[y, x]
-        s = min(s, x - 4, W - 5 - x, y - 4, H - 5 - y)
-        field[j, i] = int(np.clip(round(s), -127, 127))
-        fdepth[j, i] = int(np.clip(round(depth[y, x] * 255), 0, 255))
 
 # ---------------------------------------------------------------- output
 

@@ -15,6 +15,9 @@
 #include <clib/alib_protos.h>
 #include "koi.h"
 #include "synth.h"
+#ifdef KOI_ECS
+#include "ecs/compat13.h"
+#endif
 
 enum {
     S_DRIP0, S_DRIP1, S_DRIP2, S_LAP0, S_LAP1, S_TOCK, S_WARBLER, S_SPARROW, S_PLOP, S_N
@@ -55,6 +58,27 @@ static ULONG srand32(void)
     return rs;
 }
 
+#ifdef KOI_ECS
+/* made on the build machine (host/mkecsdata.c), loaded into chip RAM */
+extern const LONG snd_len[S_N], snd_off[S_N];
+extern BYTE snd_data[];
+
+static BOOL make_samples(void)
+{
+    int i;
+    if (!(TypeOfMem(snd_data) & MEMF_CHIP))
+        return FALSE;
+    for (i = 0; i < S_N; i++) {
+        smp[i] = snd_data + snd_off[i];
+        slen[i] = snd_len[i];
+    }
+    return TRUE;
+}
+
+static void free_samples(void)
+{
+}
+#else
 static BOOL make_samples(void)
 {
     static const LONG ms[S_N] = { 90, 110, 110, 650, 800, 500, 1600, 500, 170 };
@@ -91,6 +115,7 @@ static void free_samples(void)
             smp[i] = NULL;
         }
 }
+#endif
 
 static struct IOAudio *io[4];
 static BOOL busy[4];

@@ -52,7 +52,7 @@ static UBYTE *frame, *above;
 static UWORD *blank;
 
 static struct SignalSemaphore worldLock, displayLock;
-static World *worlds;                   /* three: sim fills, paint reads */
+static World *worlds;                   /* two: sim fills one, paint reads the other */
 static volatile int latest = -1, reading = -1;
 
 static struct Task *mainTask;
@@ -596,7 +596,7 @@ int main(int argc, char **argv)
         scene_clock = eclock;
     frame = (UBYTE *)AllocVec(POND_W * POND_H, MEMF_ANY);
     above = (UBYTE *)AllocVec(POND_W * POND_H, MEMF_ANY);
-    worlds = (World *)AllocVec(3 * sizeof(World), MEMF_ANY | MEMF_CLEAR);
+    worlds = (World *)AllocVec(2 * sizeof(World), MEMF_ANY | MEMF_CLEAR);  /* one filling, one being drawn */
     sigSim = AllocSignal(-1);
     sigPaint = AllocSignal(-1);
     sigLight = AllocSignal(-1);

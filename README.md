@@ -14,8 +14,12 @@ bamboo spout drips, and now and then a bush warbler sings.
 | H | show or hide the keys (Esc closes it too) |
 | Esc, Q, right button | leave |
 
-Needs an **AGA** Amiga (A1200, A4000, CD32) with **Kickstart 3.0** or
-later. It starts from its Workbench icon or from a Shell.
+**KoiPond** needs an **AGA** Amiga (A1200, A4000, CD32) with
+**Kickstart 3.0** or later. **KoiPondECS** runs on any Amiga with
+**Kickstart 1.3** or later and **1 MB** of memory: an A500 with the usual
+512K trapdoor expansion, an A500+, A600, A2000 and so on (see
+[the OCS/ECS version](#the-ocsecs-version)). Both start from their
+Workbench icons or from a Shell, and the floppy starts the right one.
 
 ## What's on screen
 
@@ -56,12 +60,13 @@ later. It starts from its Workbench icon or from a Shell.
 
 ## How it works
 
-Five Exec tasks share the work:
+[docs/how-it-works.md](docs/how-it-works.md) goes through it all, the koi's
+animation in particular. In short, five Exec tasks share the work:
 
 | Task | Priority | Job |
 | --- | --- | --- |
 | main (Workbench process) | 0 | screen, window, input, shutdown |
-| `koi.sim` | 1 | 50 Hz simulation; publishes world snapshots (triple buffered, semaphore) |
+| `koi.sim` | 1 | 50 Hz simulation; publishes world snapshots (double buffered, semaphore) |
 | `koi.paint` | -1 | draws each snapshot into a chunky frame, converts changed tiles to planar, flips buffers with `ChangeScreenBuffer` |
 | `koi.light` | 5 | every frame: caustic and glint colours (`LoadRGB32`), fades, dragonfly sprites |
 | `koi.sound` | 3 | synthesises its samples (at -1), then plays them through audio.device as things happen |
@@ -95,6 +100,44 @@ On a machine as slow as the first, the painter notices during the
 fade-in and lets two or three koi go. A stock A1200 with no fast RAM will
 be slower still.
 
+## The OCS/ECS version
+
+`KoiPondECS` paints the same garden and koi with the A500's chipset:
+
+* **Sliced Extra Half-Brite**: a lores screen of six bitplanes, 32
+  colours and their half-bright twins, with the copper reloading 14 of
+  the 32 every eight rows, so the garden gets several hundred colours.
+  `support/mkpond_ecs.py` picks each band's colours (k-means, seeded from
+  the band above so open water doesn't stripe) and dithers row by row
+  against the 64 colours that row really shows. The half-brite plane does
+  the shading: shadows, the darker rim along a koi's flanks, a deep koi.
+* **Koi drawn by the blitter**: each polygon's edges go in as exclusive-or
+  lines, one dot a row, and a fill blit fills between them; the masks are
+  then stamped into the bitplanes, never where a pad or the bridge stands
+  above the water. A koi's shadow is its body's mask, offset. The rim is
+  the body worn back two pixels by blits. Fins are stippled.
+* **The 68000**: the simulation steps 12.5 times a second (`SIM_DT`), more
+  often than an A500 can draw, and every sum is a 16-bit multiply or
+  divide; dragonfly sprites glide between steps. The sounds and sprite
+  images are made on the build machine (`host/mkecsdata.c`), and they and
+  the garden load straight into chip RAM (`support/chiphunk.py` marks the
+  hunk). Double buffering patches the bitplane pointers in the copper
+  list, as `ScrollVPort` would rebuild the whole sliced list on 1.3.
+
+It starts with three koi; 0 to 9 change that as on AGA. Measured on a
+real-speed A500 (68000, Kickstart 1.3, 512K chip + 512K slow RAM) with
+`KoiPondECS STATS 60`: 6 frames a second with three koi, the simulation
+keeping time, keys answered at once. A 512K A500 has about 230K free at
+a 1.3 Shell; the double-buffered 64-colour display and the garden need
+far more, so it wants the second 512K.
+
+`run-amiberry-a500.sh` boots such an A500 with Workbench 1.3.
+`host/a500prof.sh` boots a floppy that runs `KoiPondECS PROF` (or STATS)
+on it and collects the output: PROF times each stage with 3, 6 and 9 koi.
+`host/bench/run.sh` times the simulation and the koi drawing on a
+cycle-counted 68000 (Musashi, via `pip install machine68k`), with
+`PROFILE=step|snapshot|draw` for where the instructions go.
+
 ## Building
 
 Needs bebbo's `m68k-amigaos-gcc` on the `PATH` and Python 3 with numpy
@@ -102,13 +145,15 @@ and Pillow.
 
 ```
 make            # build/KoiPond and build/KoiPond.info
-make adf        # build/KoiPond.adf: a bootable floppy to share
+make ecs        # build/KoiPondECS and its icon (1.3 colours)
+make adf        # build/KoiPond.adf: a bootable floppy with both
 make preview    # run the pond on this machine; PPM frames in build/frames
 make test       # c2p check, and a run that fails if a dirty tile is missed
 ```
 
-The floppy boots straight into the pond on an AGA machine with Kickstart
-3, or opens on Workbench with KoiPond and a ReadMe (in MultiView). It
+The floppy boots straight into the pond: KoiPond on an AGA machine with
+Kickstart 3, KoiPondECS on anything else. On Workbench it shows both and
+a ReadMe (in MultiView). It
 holds only this program, its ReadMe, the licence and the source, nothing
 from Workbench, so it can be shared freely. `support/mkadf.sh` builds it
 with amitools' `xdftool`.
