@@ -43,7 +43,7 @@ typedef struct {
 /* Koi come and go by the stream that runs off the right edge under the
  * bridge: in from off-screen along its middle, or out the same way. */
 enum { K_AWAY, K_IN, K_HOME, K_OUT };
-static const WORD route[4][2] = { { 236, 182 }, { 268, 196 }, { 300, 206 }, { 358, 222 } };
+static const WORD route[4][2] = { { 236, 182 }, { 268, 196 }, { 300, 206 }, { 380, 228 } };
 static volatile int wantKoi = MAX_KOI;
 static WORD nextMove;
 
@@ -411,7 +411,9 @@ static void koi_step(int idx)
     if (k->state != K_HOME) {
         int w = k->wp;
         LONG dx = (((LONG)route[w][0] << 8) - hx) >> 8, dy = (((LONG)route[w][1] << 8) - hy) >> 8;
-        if (dx * dx + dy * dy < 14 * 14) {
+        /* the stream runs west to east, so a point counts as passed once
+         * the koi is level with it: no circling a point it can't hit */
+        if (dx * dx + dy * dy < 20 * 20 || (k->state == K_OUT ? dx < 6 : dx > -6)) {
             if (k->state == K_OUT && w < 3)
                 k->wp++;
             else if (k->state == K_IN && w > 0)
@@ -427,7 +429,7 @@ static void koi_step(int idx)
         k->hunger = 0;
         k->surface = 0;
         k->depthGoal = 90;
-        if (k->state == K_OUT && k->x[NJ - 1] > (344L << 8)) {
+        if (k->state == K_OUT && k->x[NJ - 1] > (340L << 8)) {
             k->state = K_AWAY;
             return;
         }
@@ -453,8 +455,10 @@ static void koi_step(int idx)
     for (j = 0; j < nkoi; j++) {
         Koi *o = &koi[j];
         int dz = o->depth - k->depth, jj;
-        if (j == idx || o->state == K_AWAY)
+        if (j == idx || o->state == K_AWAY || (o->state == K_HOME) != (k->state == K_HOME))
             continue;
+        if (k->state != K_HOME)
+            continue;           /* travellers keep to the stream, passing over or under */
         if (dz < 0)
             dz = -dz;
         for (jj = 0; jj < NJ; jj += 4) {
@@ -558,14 +562,14 @@ static void koi_step(int idx)
     k->wander = clampw(k->wander, 380);
     /* a koi can't turn tighter than about a third of its length */
     {
-        LONG lim = 110 + k->speed * 2 + (fh < 6 ? 300 : 0);
+        LONG lim = 110 + k->speed * 2 + (fh < 6 ? 300 : 0) + (k->state != K_HOME ? 200 : 0);
         k->turn += (WORD)((clampw(want, lim) - k->turn) >> 3);
         k->turn = clampw(k->turn, lim);
     }
     k->heading += k->turn;
 
     if (k->state != K_HOME) {
-        k->cruise = 120;
+        k->cruise = 160;
     } else if (--k->mood <= 0 && k->target < 0) {
         int r = RND(100);
         if (r < 45) {
@@ -748,6 +752,17 @@ void sim_set_count(int n)
     wantKoi = n;
 }
 
+void sim_census(int *home, int *coming, int *going)
+{
+    int i;
+    *home = *coming = *going = 0;
+    for (i = 0; i < nkoi; i++) {
+        if (koi[i].state == K_HOME) (*home)++;
+        if (koi[i].state == K_IN) (*coming)++;
+        if (koi[i].state == K_OUT) (*going)++;
+    }
+}
+
 void sim_want(int n)
 {
     wantKoi = n < 0 ? 0 : n > MAX_KOI ? MAX_KOI : n;
@@ -766,7 +781,7 @@ static void arrive(Koi *k)
     }
     k->state = K_IN;
     k->wp = 2;
-    k->speed = k->cruise = 120;
+    k->speed = k->cruise = 160;
     k->depth = k->depthGoal = 90;
     k->turn = k->wander = 0;
     k->target = -1;

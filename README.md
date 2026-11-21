@@ -8,9 +8,10 @@ bamboo spout drips, and now and then a bush warbler sings.
 | Key | |
 | --- | --- |
 | click the water | scatter food |
-| 0 to 9 | how many koi: they leave, or arrive, one at a time by the stream under the bridge |
+| 0 to 9 | how many koi: they leave, or arrive, one at a time by the stream under the bridge (a note shows the number) |
 | S | sound off and on |
 | I | show or hide "Koi Pond Amiga by Diller 2026 GPL3" |
+| H | show or hide the keys (Esc closes it too) |
 | Esc, Q, right button | leave |
 
 Needs an **AGA** Amiga (A1200, A4000, CD32) with **Kickstart 3.0** or

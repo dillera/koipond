@@ -1,7 +1,8 @@
 /* Koi Pond for AGA Amigas: a koi pond in a Japanese garden at midday.
  * Nothing to do; click the water to scatter food. 0-9 set how many koi
  * there are (they come and go by the stream), S turns the sound on and
- * off, I shows who made it, Esc or the right button leaves.
+ * off, I shows who made it, H lists the keys, Esc or the right button
+ * leaves.
  *
  * Four Exec tasks share the work:
  *   main    the Workbench process: screen, window, input, shutdown
@@ -325,16 +326,28 @@ static void sound_entry(void)
 
 /* ------------------------------------------------------------ text */
 
-static TextImg info, soundOff, soundOn;
+static TextImg info, soundOff, soundOn, help, count[10];
 
-/* a line in the ROM's topaz 8, as a 0/1 mask the painter can draw */
+static const char helpText[] =
+    "      Koi Pond keys\n"
+    "\n"
+    "click  scatter food\n"
+    "0 - 9  how many koi\n"
+    "S      sound on or off\n"
+    "I      who made it\n"
+    "H      this help\n"
+    "Esc    leave";
+
+/* text in the ROM's topaz 8, lines split at newlines, as a 0/1 mask the
+ * painter can draw */
 static BOOL make_text(TextImg *t, const char *s)
 {
     struct TextAttr ta;
     struct TextFont *tf;
     struct RastPort rp;
     struct BitMap *bm;
-    int len = strlen(s), w, x, y;
+    int w = 0, h, x, y, lines = 1, lh;
+    const char *p, *q;
     ta.ta_Name = (STRPTR)"topaz.font";
     ta.ta_YSize = 8;
     ta.ta_Style = 0;
@@ -343,21 +356,37 @@ static BOOL make_text(TextImg *t, const char *s)
         return FALSE;
     InitRastPort(&rp);
     SetFont(&rp, tf);
-    w = TextLength(&rp, (STRPTR)s, len);
-    bm = AllocBitMap(w + 16, tf->tf_YSize, 1, BMF_CLEAR, NULL);
-    t->mask = (UBYTE *)AllocVec(w * tf->tf_YSize, MEMF_ANY);
+    lh = tf->tf_YSize + 2;
+    for (p = s; *p; p = *q ? q + 1 : q) {
+        int lw;
+        for (q = p; *q && *q != '\n'; q++)
+            ;
+        lw = TextLength(&rp, (STRPTR)p, q - p);
+        if (lw > w)
+            w = lw;
+        if (*q)
+            lines++;
+    }
+    h = lines == 1 ? tf->tf_YSize : lines * lh;
+    bm = AllocBitMap(w + 16, h, 1, BMF_CLEAR, NULL);
+    t->mask = (UBYTE *)AllocVec(w * h, MEMF_ANY);
     if (bm && t->mask) {
+        int line = 0;
         rp.BitMap = bm;
         SetAPen(&rp, 1);
         SetDrMd(&rp, JAM1);
-        Move(&rp, 0, tf->tf_Baseline);
-        Text(&rp, (STRPTR)s, len);
+        for (p = s; *p; p = *q ? q + 1 : q, line++) {
+            for (q = p; *q && *q != '\n'; q++)
+                ;
+            Move(&rp, 0, line * lh + tf->tf_Baseline);
+            Text(&rp, (STRPTR)p, q - p);
+        }
         WaitBlit();
-        for (y = 0; y < tf->tf_YSize; y++)
+        for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
                 t->mask[y * w + x] = (bm->Planes[0][y * bm->BytesPerRow + (x >> 3)] >> (7 - (x & 7))) & 1;
         t->w = w;
-        t->h = tf->tf_YSize;
+        t->h = h;
         t->x = (POND_W - w) / 2;
     }
     if (bm)
@@ -376,8 +405,22 @@ static void free_text(TextImg *t)
 /* the info line sits near the bottom; a note goes just above it if it's up */
 static void place_texts(void)
 {
+    int n;
     info.y = yofs + rows - 14;
     soundOff.y = soundOn.y = scene_text[0] ? info.y - 12 : info.y;
+    for (n = 0; n < 10; n++)
+        count[n].y = soundOn.y;
+    help.y = yofs + (rows - help.h) / 2 - 10;
+    help.panel = 1;
+}
+
+static void note_text(TextImg *t, int *note)
+{
+    if (t->mask) {
+        place_texts();
+        scene_text[1] = t;
+        *note = 20;
+    }
 }
 
 /* ------------------------------------------------------------ setup */
@@ -479,16 +522,17 @@ static void run(void)
         while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
             switch (m->Class) {
             case IDCMP_RAWKEY:
-                if (m->Code == 0x45 || m->Code == 0x10) {           /* Esc, Q */
+                if (m->Code == 0x45 && scene_text[2]) {             /* Esc closes help */
+                    scene_text[2] = NULL;
+                } else if (m->Code == 0x45 || m->Code == 0x10) {    /* Esc, Q */
                     done = TRUE;
+                } else if (m->Code == 0x25 && help.mask) {         /* H */
+                    place_texts();
+                    scene_text[2] = scene_text[2] ? NULL : &help;
                 } else if (m->Code == 0x21) {                      /* S */
                     sound = !sound;
                     sound_mute(!sound);
-                    if ((sound ? soundOn : soundOff).mask) {
-                        place_texts();
-                        scene_text[1] = sound ? &soundOn : &soundOff;
-                        note = 20;
-                    }
+                    note_text(sound ? &soundOn : &soundOff, &note);
                 } else if (m->Code == 0x17 && info.mask) {         /* I */
                     scene_text[0] = scene_text[0] ? NULL : &info;
                     place_texts();
@@ -498,8 +542,10 @@ static void run(void)
                                                    0x3d, 0x3e, 0x3f };
                     int n;
                     for (n = 0; n < 10; n++)
-                        if (m->Code == pad[n] || m->Code == (n ? n : 0x0a))
+                        if (m->Code == pad[n] || m->Code == (n ? n : 0x0a)) {
                             sim_want(n);
+                            note_text(&count[n], &note);
+                        }
                 }
                 break;
             case IDCMP_MOUSEBUTTONS:
@@ -572,6 +618,17 @@ int main(int argc, char **argv)
     make_text(&info, "Koi Pond Amiga by Diller 2026 GPL3");
     make_text(&soundOff, "Sound off");
     make_text(&soundOn, "Sound on");
+    make_text(&help, helpText);
+    {
+        static char line[10][8] = { "No koi", "1 koi" };
+        int n;
+        for (n = 2; n < 10; n++) {
+            strcpy(line[n], "0 koi");
+            line[n][0] = '0' + n;
+        }
+        for (n = 0; n < 10; n++)
+            make_text(&count[n], line[n]);
+    }
     lightTask = spawn("koi.light", 5, light_task, 4096);
     paintTask = spawn("koi.paint", -1, paint_task, 16384);
     simTask = spawn("koi.sim", 1, sim_task, 8192);
@@ -605,7 +662,13 @@ stop:
     simTask = paintTask = lightTask = soundTask = NULL;
 
 out:
-    scene_text[0] = scene_text[1] = NULL;
+    scene_text[0] = scene_text[1] = scene_text[2] = NULL;
+    free_text(&help);
+    {
+        int n;
+        for (n = 0; n < 10; n++)
+            free_text(&count[n]);
+    }
     free_text(&info);
     free_text(&soundOff);
     free_text(&soundOn);

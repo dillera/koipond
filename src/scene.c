@@ -241,7 +241,7 @@ ULONG scene_prof[6];
 
 /* text, with a soft shadow below and to the right so it reads over
  * grass, gravel or water alike */
-const TextImg *volatile scene_text[2];
+const TextImg *volatile scene_text[3];
 
 static int text_px(const TextImg *t, int x, int y)
 {
@@ -252,6 +252,13 @@ static void text(const TextImg *t)
 {
     UBYTE white = pigment_ramp[PIG_WHITE][SHADES - 1];
     int x, y;
+    if (t->panel) {
+        /* a see-through dark panel, so the help reads over anything */
+        for (y = t->y - 6; y < t->y + t->h + 6; y++)
+            for (x = t->x - 8; x < t->x + t->w + 8; x++)
+                if ((unsigned)x < POND_W && (unsigned)y < POND_H)
+                    plot(x, y, lut_shadow[0][frame[y * POND_W + x]], 0);
+    }
     for (y = 0; y <= t->h; y++)
         for (x = 0; x <= t->w; x++) {
             int px = t->x + x, py = t->y + y;
@@ -312,7 +319,7 @@ const UBYTE *scene_render(const World *w)
             floater(&w->flt[i]);
     for (i = 0; i < DRAGONS; i++)
         dragon_shadow(&w->df[i]);
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < 3; i++) {
         const TextImg *t = scene_text[i];
         if (t)
             text(t);
