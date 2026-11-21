@@ -1,9 +1,10 @@
-/* koi.sound: Paula's four channels through audio.device. The trickle
- * from the bamboo spout loops forever on channels 0 (left) and 1 (right),
- * each its own recording, so the stereo field breathes. Channels 2 (right)
- * and 3 (left) take the occasional sounds: the shishi-odoshi's knock
- * somewhere beyond the frame, a bush warbler, sparrows, and plops from
- * the pond itself, placed by where they happen. */
+/* koi.sound: Paula's four channels through audio.device, two a side
+ * (0 and 3 left, 1 and 2 right). A small still pond is mostly quiet:
+ * the sounds come now and then, placed where they happen. Drops fall from
+ * the bamboo spout (the simulation sends them with the spout's ripples),
+ * little waves lap the stones, a few drips tinkle, koi plop at the
+ * surface; beyond the frame, a shishi-odoshi knocks, a bush warbler sings
+ * and sparrows chirp. Every sound plays at a slightly different pitch. */
 #include <string.h>
 #include <exec/exec.h>
 #include <devices/audio.h>
@@ -15,9 +16,9 @@
 #include "koi.h"
 #include "synth.h"
 
-extern volatile BOOL fadeOut;           /* main.c: leaving */
-
-enum { S_WATER_L, S_WATER_R, S_TOCK, S_WARBLER, S_SPARROW, S_PLOP, S_N };
+enum {
+    S_DRIP0, S_DRIP1, S_DRIP2, S_LAP0, S_LAP1, S_TOCK, S_WARBLER, S_SPARROW, S_PLOP, S_N
+};
 
 static BYTE *smp[S_N];
 static LONG slen[S_N];
@@ -49,20 +50,21 @@ static ULONG srand32(void)
 
 static BOOL make_samples(void)
 {
-    /* the two trickle loops differ in length, so their repeats never line up */
-    static const LONG secs100[S_N] = { 500, 630, 50, 160, 50, 17 };
-    LONG most = WATER_RATE * 630 / 100, i;
+    static const LONG ms[S_N] = { 90, 110, 110, 650, 800, 500, 1600, 500, 170 };
+    LONG most = SND_RATE * 1600 / 1000, i;
     LONG *mix = (LONG *)AllocVec(most * sizeof(LONG), MEMF_ANY);
     BOOL ok = mix != NULL;
     for (i = 0; ok && i < S_N; i++) {
-        slen[i] = ((i <= S_WATER_R ? WATER_RATE : SND_RATE) * secs100[i] / 100) & ~1L;
+        slen[i] = (SND_RATE * ms[i] / 1000) & ~1L;
         smp[i] = (BYTE *)AllocVec(slen[i], MEMF_CHIP | MEMF_CLEAR);
         if (!smp[i])
             ok = FALSE;
     }
     if (ok) {
-        synth_water(mix, smp[S_WATER_L], slen[S_WATER_L], 11);
-        synth_water(mix, smp[S_WATER_R], slen[S_WATER_R], 29);
+        for (i = 0; i < 3; i++)
+            synth_drip(mix, smp[S_DRIP0 + i], slen[S_DRIP0 + i], (int)i);
+        synth_lap(mix, smp[S_LAP0], slen[S_LAP0], 0);
+        synth_lap(mix, smp[S_LAP1], slen[S_LAP1], 1);
         synth_tock(mix, smp[S_TOCK], slen[S_TOCK]);
         slen[S_WARBLER] = synth_warbler(mix, smp[S_WARBLER], slen[S_WARBLER]) & ~1L;
         slen[S_SPARROW] = synth_sparrow(mix, smp[S_SPARROW], slen[S_SPARROW]) & ~1L;
@@ -83,45 +85,49 @@ static void free_samples(void)
         }
 }
 
-static struct IOAudio *io[4], *pervol[2];
+static struct IOAudio *io[4];
 static BOOL busy[4];
-static UWORD period, wperiod;
+static UWORD period;
 
-/* the trickle's level, nudged while it plays */
-static void water_volume(int ch, int vol)
+static BOOL idle(int ch)
 {
-    pervol[ch]->ioa_Request.io_Command = ADCMD_PERVOL;
-    pervol[ch]->ioa_Request.io_Flags = 0;
-    pervol[ch]->ioa_Period = wperiod;
-    pervol[ch]->ioa_Volume = vol;
-    DoIO((struct IORequest *)pervol[ch]);
-}
-
-static void play(int ch, int s, int vol, UWORD per, UWORD cycles)
-{
-    struct IOAudio *a = io[ch];
-    if (busy[ch])
-        return;
-    a->ioa_Request.io_Command = CMD_WRITE;
-    a->ioa_Request.io_Flags = ADIOF_PERVOL;
-    a->ioa_Data = (UBYTE *)smp[s];
-    a->ioa_Length = slen[s];
-    a->ioa_Period = per;
-    a->ioa_Volume = vol;
-    a->ioa_Cycles = cycles;
-    BeginIO((struct IORequest *)a);
-    busy[ch] = TRUE;
-}
-
-/* the left (3) or right (2) one-shot channel, if it's free */
-static int side(int x)
-{
-    int ch = x < POND_W / 2 ? 3 : 2;
     if (busy[ch] && CheckIO((struct IORequest *)io[ch])) {
         WaitIO((struct IORequest *)io[ch]);
         busy[ch] = FALSE;
     }
-    return busy[ch] ? -1 : ch;
+    return !busy[ch];
+}
+
+/* play on a free channel on the side of x (pixels), with the pitch nudged
+ * by up to 'spread' percent either way; dropped if both are busy */
+static void play(int x, int s, int vol, int spread)
+{
+    static const UBYTE left[2] = { 3, 0 }, right[2] = { 2, 1 };
+    const UBYTE *pair = x < POND_W / 2 ? left : right;
+    struct IOAudio *a;
+    int ch = idle(pair[0]) ? pair[0] : idle(pair[1]) ? pair[1] : -1;
+    LONG per = period;
+    if (ch < 0)
+        return;
+    if (spread > 0)
+        per += per * ((LONG)(srand32() % (2 * spread + 1)) - spread) / 100;
+    else if (spread < 0)
+        per -= per * spread / 5;        /* a gulp: lower, deeper */
+    a = io[ch];
+    a->ioa_Request.io_Command = CMD_WRITE;
+    a->ioa_Request.io_Flags = ADIOF_PERVOL;
+    a->ioa_Data = (UBYTE *)smp[s];
+    a->ioa_Length = slen[s];
+    a->ioa_Period = (UWORD)per;
+    a->ioa_Volume = vol;
+    a->ioa_Cycles = 1;
+    BeginIO((struct IORequest *)a);
+    busy[ch] = TRUE;
+}
+
+static int anywhere(void)
+{
+    return srand32() & 1 ? 0 : POND_W;
 }
 
 void sound_task(void)
@@ -130,9 +136,8 @@ void sound_task(void)
     struct MsgPort *port = NULL;
     struct IOAudio *alloc = NULL;
     BOOL open = FALSE;
-    LONG tock = 50 * 20, warbler = 50 * 9, sparrow = 50 * 4;
-    ULONG frame = 0;
-    int ch, wvol[2] = { 0, 0 }, wgoal[2] = { 8, 8 };
+    LONG tock = 50 * 25, warbler = 50 * 12, sparrow = 50 * 6, lap = 50 * 4, tinkle = 50 * 14;
+    int ch, tinkles = 0, tinkleX = 0;
 
     /* synthesise sharing time with the painter (it never idles on a slow
      * machine, so anything lower would starve), then play above it */
@@ -141,7 +146,6 @@ void sound_task(void)
         goto out;
     SetTaskPri(FindTask(NULL), 3);
     period = (GfxBase->DisplayFlags & PAL) ? 3546895 / SND_RATE : 3579545 / SND_RATE;
-    wperiod = (GfxBase->DisplayFlags & PAL) ? 3546895 / WATER_RATE : 3579545 / WATER_RATE;
 
     port = CreateMsgPort();
     alloc = port ? (struct IOAudio *)CreateIORequest(port, sizeof(struct IOAudio)) : NULL;
@@ -155,67 +159,54 @@ void sound_task(void)
     if (OpenDevice((STRPTR)AUDIONAME, 0, (struct IORequest *)alloc, 0))
         goto out;
     open = TRUE;
-    for (ch = 0; ch < 6; ch++) {
-        struct IOAudio *a = (struct IOAudio *)CreateIORequest(port, sizeof(struct IOAudio));
-        if (!a)
+    for (ch = 0; ch < 4; ch++) {
+        io[ch] = (struct IOAudio *)CreateIORequest(port, sizeof(struct IOAudio));
+        if (!io[ch])
             goto out;
-        a->ioa_Request.io_Device = alloc->ioa_Request.io_Device;
-        a->ioa_Request.io_Unit = (struct Unit *)(1UL << (ch & 3));
-        a->ioa_AllocKey = alloc->ioa_AllocKey;
-        if (ch < 4)
-            io[ch] = a;
-        else
-            pervol[ch - 4] = a;
+        io[ch]->ioa_Request.io_Device = alloc->ioa_Request.io_Device;
+        io[ch]->ioa_Request.io_Unit = (struct Unit *)(1UL << ch);
+        io[ch]->ioa_AllocKey = alloc->ioa_AllocKey;
     }
-
-    /* the trickle starts silent and comes up with the picture, then each
-     * side wanders a little in level, as running water does */
-    play(0, S_WATER_L, 0, wperiod, 0);
-    play(1, S_WATER_R, 0, wperiod, 0);
 
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
         WaitTOF();
-        frame++;
-        for (ch = 0; ch < 2; ch++) {
-            int want = fadeOut ? 0 : frame < 300 ? wgoal[ch] * (int)frame / 300 : wgoal[ch];
-            if (!fadeOut && frame >= 300 && (srand32() & 255) == 0)
-                wgoal[ch] = 6 + (srand32() % 5);
-            if (want != wvol[ch] && (fadeOut || (frame & 15) == ch * 8 || frame < 300)) {
-                wvol[ch] += want > wvol[ch] ? 1 : -1;
-                water_volume(ch, wvol[ch]);
-            }
-        }
         while (evTail != evHead) {
             int kind = evKind[evTail], x = evX[evTail];
             evTail = (evTail + 1) % EVQ;
-            if ((ch = side(x)) >= 0)
-                play(ch, S_PLOP, kind == SND_GULP ? 30 : 18,
-                     kind == SND_GULP ? period + 70 : period - 20 + (srand32() & 31), 1);
+            if (kind == SND_DRIP)
+                play(x, S_DRIP0 + srand32() % 3, 11 + (srand32() & 7), 6);
+            else
+                play(x, S_PLOP, kind == SND_GULP ? 24 : 14, kind == SND_GULP ? -1 : 8);
+        }
+        if (--lap <= 0) {
+            lap = 50 * 4 + srand32() % (50 * 7);
+            play(anywhere(), S_LAP0 + (srand32() & 1), 8 + (srand32() & 3), 10);
+        }
+        /* a few tiny drips in quick succession, as from a wet leaf */
+        if (--tinkle <= 0) {
+            tinkle = 50 * 10 + srand32() % (50 * 15);
+            tinkles = 2 + srand32() % 3;
+            tinkleX = anywhere();
+        }
+        if (tinkles && (srand32() & 7) == 0) {
+            tinkles--;
+            play(tinkleX, S_DRIP2, 5 + (srand32() & 3), 12);
         }
         if (--tock <= 0) {
-            tock = 50 * (45 + (srand32() % 50));
-            if ((ch = side(srand32() & 1 ? 0 : POND_W)) >= 0)
-                play(ch, S_TOCK, 40, period, 1);
+            tock = 50 * 45 + srand32() % (50 * 50);
+            play(anywhere(), S_TOCK, 34, 3);
         }
         if (--warbler <= 0) {
-            warbler = 50 * (25 + (srand32() % 50));
-            if ((ch = side(srand32() & 1 ? 0 : POND_W)) >= 0)
-                play(ch, S_WARBLER, 20 + (srand32() & 7), period - 8 + (srand32() & 15), 1);
+            warbler = 50 * 25 + srand32() % (50 * 50);
+            play(anywhere(), S_WARBLER, 18 + (srand32() & 7), 3);
         }
         if (--sparrow <= 0) {
-            sparrow = 50 * (8 + (srand32() % 20));
-            if ((ch = side(srand32() & 1 ? 0 : POND_W)) >= 0)
-                play(ch, S_SPARROW, 12 + (srand32() & 7), period - 10 + (srand32() & 31),
-                     1 + (srand32() & 1));
+            sparrow = 50 * 8 + srand32() % (50 * 20);
+            play(anywhere(), S_SPARROW, 10 + (srand32() & 7), 8);
         }
     }
 
 out:
-    for (ch = 0; ch < 2; ch++)
-        if (pervol[ch]) {
-            DeleteIORequest((struct IORequest *)pervol[ch]);
-            pervol[ch] = NULL;
-        }
     for (ch = 0; ch < 4; ch++) {
         if (io[ch]) {
             if (busy[ch]) {

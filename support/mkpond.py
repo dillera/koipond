@@ -620,12 +620,6 @@ def spout():
     objs.paint((-4, 24, 58, 62), bamboo(-6, 30, 50, 52, 2.6, 1), "mid")
     objs.paint((16, 30, 34, 58), bamboo(20, 34, 30, 56, 1.4, 2, 7.0), "mid")
     objs.paint((26, 30, 40, 58), bamboo(36, 34, 26, 56, 1.4, 3, 7.0), "mid")
-    # the splash under the spout's lip
-    for i in range(14):
-        a = rng.random() * 6.28
-        d = rng.random() * 2.6
-        objs.paint((48, 48, 60, 62), dot(53 + math.cos(a) * d, 56 + math.sin(a) * d, 0.6,
-                                         rgb(0.85, 0.94, 0.96), 0.8))
 
 
 def bush(cx, cy, r, flower, seed):

@@ -37,14 +37,14 @@ later. It starts from its Workbench icon or from a Shell.
   surface by colour cycling: no pixels are redrawn for them.
 * **Dragonflies**: two red akatombo on hardware sprites, each a body sprite
   over a wing sprite, sixteen headings and three wing frames.
-* **Sound** on Paula's four channels, all synthesised at startup. The
-  trickle is a soft band of rushing water that gurgles and swells, with
-  many faint bubbles, the odd splash and a deeper glug now and then. It
-  loops in stereo at 11 kHz, 5 s on the left and 6.3 s on the right so the
-  repeats never line up. It fades in with the picture, drifts a little in
-  level on each side, and fades out when you leave. Over it, the
-  shishi-odoshi's knock, a bush warbler, sparrows and plops are placed
-  left or right where they happen.
+* **Sound** on Paula's four channels, two a side, all synthesised at
+  startup. A small still pond is mostly quiet: every few seconds a drop
+  falls from the bamboo spout with a soft "plink" (the ripple you see is
+  the drop you hear), sometimes two together; little waves lap the stones
+  now and then, and a few tiny drips tinkle. Koi plop at the surface where
+  they rise. Beyond the frame a shishi-odoshi knocks, a bush warbler sings
+  and sparrows chirp. Each sound plays at a slightly different pitch every
+  time, on the side where it happens.
 
 ## How it works
 
@@ -56,7 +56,7 @@ Five Exec tasks share the work:
 | `koi.sim` | 1 | 50 Hz simulation; publishes world snapshots (triple buffered, semaphore) |
 | `koi.paint` | -1 | draws each snapshot into a chunky frame, converts changed tiles to planar, flips buffers with `ChangeScreenBuffer` |
 | `koi.light` | 5 | every frame: caustic and glint colours (`LoadRGB32`), fades, dragonfly sprites |
-| `koi.sound` | 3 | synthesises its samples (at -1), then plays them through audio.device |
+| `koi.sound` | 3 | synthesises its samples (at -1), then plays them through audio.device as things happen |
 
 The painter keeps a 320x256 chunky frame in fast RAM. The garden is
 static, so each frame only puts back the 32x4 tiles the last frame drew
@@ -98,8 +98,8 @@ make preview    # run the pond on this machine; PPM frames in build/frames
 make test       # c2p check, and a run that fails if a dirty tile is missed
 ```
 
-`make sounds` writes the sounds as WAV files in `build/sounds`,
-including `water-stereo.wav`, 30 s of the two trickle loops together,
+`make sounds` writes each sound as a WAV file in `build/sounds`, and
+`pond-30s.wav`, half a minute of the pond as the sound task schedules it,
 to audition on the Mac with `afplay`.
 
 `host/preview.c` runs the same simulation and renderer natively, feeding

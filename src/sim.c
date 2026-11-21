@@ -665,10 +665,15 @@ static void spawn(void)
         if (field_at(x, y) > 2)
             add_float(FL_PETAL, x, y, 110, 1800 + RND(1200));
     }
+    /* a drop from the bamboo spout every few seconds, now and then a
+     * second close behind it */
     if (--nextSpout <= 0) {
-        nextSpout = 14 + RND(16);
-        ripple(((LONG)SPOUT_X << 8) + RND(512) - 256, ((LONG)SPOUT_Y << 8) + RND(512) - 256,
-               7 + RND(7));
+        static UBYTE twice;
+        twice = !twice && RND(4) == 0;
+        nextSpout = twice ? 9 + RND(8) : 125 + RND(225);
+        ripple(((LONG)SPOUT_X << 8) + RND(256) - 128, ((LONG)SPOUT_Y << 8) + RND(256) - 128,
+               9 + RND(6));
+        sound_event(SND_DRIP, SPOUT_X);
     }
 }
 
