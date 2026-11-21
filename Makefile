@@ -4,6 +4,7 @@
 #
 #   make            build/KoiPond + KoiPond.info
 #   make preview    run the pond on this machine; frames in build/frames
+#   make sounds     the synthesised sounds as WAV files in build/sounds
 #   make test       c2p and renderer checks on this machine
 
 PROGRAM := KoiPond
@@ -47,6 +48,14 @@ build/host/preview: host/preview.c $(CORE) $(GEN) $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ host/preview.c $(filter-out src/c2p.c,$(CORE)) $(GEN)
 
+build/host/synthtest: host/synthtest.c src/synth.c src/synth.h $(GEN)
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ host/synthtest.c src/synth.c $(GEN)
+
+sounds: build/host/synthtest
+	@mkdir -p build/sounds
+	build/host/synthtest build/sounds
+
 build/host/c2ptest: host/c2ptest.c src/c2p.c $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ host/c2ptest.c
@@ -64,4 +73,4 @@ test: build/host/c2ptest build/host/preview
 clean:
 	rm -rf build
 
-.PHONY: all preview test clean
+.PHONY: all preview sounds test clean

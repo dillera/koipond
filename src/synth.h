@@ -5,6 +5,7 @@
 #include <exec/types.h>
 
 #define SND_RATE 16574          /* Paula period 214 on PAL */
+#define WATER_RATE 11025        /* the trickle: warmer, and longer loops */
 
 void synth_water(LONG *mix, BYTE *out, LONG n, ULONG seed);
 void synth_tock(LONG *mix, BYTE *out, LONG n);

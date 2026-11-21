@@ -37,10 +37,14 @@ later. It starts from its Workbench icon or from a Shell.
   surface by colour cycling: no pixels are redrawn for them.
 * **Dragonflies**: two red akatombo on hardware sprites, each a body sprite
   over a wing sprite, sixteen headings and three wing frames.
-* **Sound** on Paula's four channels: the trickle loops in stereo (a
-  different loop on each side), with the shishi-odoshi's knock, a bush
-  warbler, sparrows and plops placed left or right where they happen. All
-  of it is synthesised at startup.
+* **Sound** on Paula's four channels, all synthesised at startup. The
+  trickle is a soft band of rushing water that gurgles and swells, with
+  many faint bubbles, the odd splash and a deeper glug now and then. It
+  loops in stereo at 11 kHz, 5 s on the left and 6.3 s on the right so the
+  repeats never line up. It fades in with the picture, drifts a little in
+  level on each side, and fades out when you leave. Over it, the
+  shishi-odoshi's knock, a bush warbler, sparrows and plops are placed
+  left or right where they happen.
 
 ## How it works
 
@@ -93,6 +97,10 @@ make            # build/KoiPond and build/KoiPond.info
 make preview    # run the pond on this machine; PPM frames in build/frames
 make test       # c2p check, and a run that fails if a dirty tile is missed
 ```
+
+`make sounds` writes the sounds as WAV files in `build/sounds`,
+including `water-stereo.wav`, 30 s of the two trickle loops together,
+to audition on the Mac with `afplay`.
 
 `host/preview.c` runs the same simulation and renderer natively, feeding
 two emulated display buffers only the tiles `scene_render` reports, so a

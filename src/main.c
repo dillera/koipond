@@ -55,7 +55,7 @@ static volatile int latest = -1, reading = -1;
 static struct Task *mainTask;
 static struct Task *volatile simTask, *volatile paintTask, *volatile lightTask, *volatile soundTask;
 static BYTE sigSim = -1, sigPaint = -1, sigLight = -1, sigSound = -1;
-static volatile BOOL fadeOut;
+volatile BOOL fadeOut;                  /* leaving: light and sound fade */
 
 static ULONG rgb32[2 + 256 * 3];
 static struct timerequest treq;

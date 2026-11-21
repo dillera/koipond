@@ -15,6 +15,8 @@
 #include "koi.h"
 #include "synth.h"
 
+extern volatile BOOL fadeOut;           /* main.c: leaving */
+
 enum { S_WATER_L, S_WATER_R, S_TOCK, S_WARBLER, S_SPARROW, S_PLOP, S_N };
 
 static BYTE *smp[S_N];
@@ -47,12 +49,13 @@ static ULONG srand32(void)
 
 static BOOL make_samples(void)
 {
-    static const LONG secs100[S_N] = { 150, 150, 50, 160, 50, 17 };
-    LONG most = SND_RATE * 160 / 100, i;
+    /* the two trickle loops differ in length, so their repeats never line up */
+    static const LONG secs100[S_N] = { 500, 630, 50, 160, 50, 17 };
+    LONG most = WATER_RATE * 630 / 100, i;
     LONG *mix = (LONG *)AllocVec(most * sizeof(LONG), MEMF_ANY);
     BOOL ok = mix != NULL;
     for (i = 0; ok && i < S_N; i++) {
-        slen[i] = (SND_RATE * secs100[i] / 100) & ~1L;
+        slen[i] = ((i <= S_WATER_R ? WATER_RATE : SND_RATE) * secs100[i] / 100) & ~1L;
         smp[i] = (BYTE *)AllocVec(slen[i], MEMF_CHIP | MEMF_CLEAR);
         if (!smp[i])
             ok = FALSE;
@@ -80,9 +83,19 @@ static void free_samples(void)
         }
 }
 
-static struct IOAudio *io[4];
+static struct IOAudio *io[4], *pervol[2];
 static BOOL busy[4];
-static UWORD period;
+static UWORD period, wperiod;
+
+/* the trickle's level, nudged while it plays */
+static void water_volume(int ch, int vol)
+{
+    pervol[ch]->ioa_Request.io_Command = ADCMD_PERVOL;
+    pervol[ch]->ioa_Request.io_Flags = 0;
+    pervol[ch]->ioa_Period = wperiod;
+    pervol[ch]->ioa_Volume = vol;
+    DoIO((struct IORequest *)pervol[ch]);
+}
 
 static void play(int ch, int s, int vol, UWORD per, UWORD cycles)
 {
@@ -118,7 +131,8 @@ void sound_task(void)
     struct IOAudio *alloc = NULL;
     BOOL open = FALSE;
     LONG tock = 50 * 20, warbler = 50 * 9, sparrow = 50 * 4;
-    int ch;
+    ULONG frame = 0;
+    int ch, wvol[2] = { 0, 0 }, wgoal[2] = { 8, 8 };
 
     /* synthesise sharing time with the painter (it never idles on a slow
      * machine, so anything lower would starve), then play above it */
@@ -127,6 +141,7 @@ void sound_task(void)
         goto out;
     SetTaskPri(FindTask(NULL), 3);
     period = (GfxBase->DisplayFlags & PAL) ? 3546895 / SND_RATE : 3579545 / SND_RATE;
+    wperiod = (GfxBase->DisplayFlags & PAL) ? 3546895 / WATER_RATE : 3579545 / WATER_RATE;
 
     port = CreateMsgPort();
     alloc = port ? (struct IOAudio *)CreateIORequest(port, sizeof(struct IOAudio)) : NULL;
@@ -140,20 +155,36 @@ void sound_task(void)
     if (OpenDevice((STRPTR)AUDIONAME, 0, (struct IORequest *)alloc, 0))
         goto out;
     open = TRUE;
-    for (ch = 0; ch < 4; ch++) {
-        io[ch] = (struct IOAudio *)CreateIORequest(port, sizeof(struct IOAudio));
-        if (!io[ch])
+    for (ch = 0; ch < 6; ch++) {
+        struct IOAudio *a = (struct IOAudio *)CreateIORequest(port, sizeof(struct IOAudio));
+        if (!a)
             goto out;
-        io[ch]->ioa_Request.io_Device = alloc->ioa_Request.io_Device;
-        io[ch]->ioa_Request.io_Unit = (struct Unit *)(1UL << ch);
-        io[ch]->ioa_AllocKey = alloc->ioa_AllocKey;
+        a->ioa_Request.io_Device = alloc->ioa_Request.io_Device;
+        a->ioa_Request.io_Unit = (struct Unit *)(1UL << (ch & 3));
+        a->ioa_AllocKey = alloc->ioa_AllocKey;
+        if (ch < 4)
+            io[ch] = a;
+        else
+            pervol[ch - 4] = a;
     }
 
-    play(0, S_WATER_L, 15, period, 0);
-    play(1, S_WATER_R, 15, period + 3, 0);
+    /* the trickle starts silent and comes up with the picture, then each
+     * side wanders a little in level, as running water does */
+    play(0, S_WATER_L, 0, wperiod, 0);
+    play(1, S_WATER_R, 0, wperiod, 0);
 
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
         WaitTOF();
+        frame++;
+        for (ch = 0; ch < 2; ch++) {
+            int want = fadeOut ? 0 : frame < 300 ? wgoal[ch] * (int)frame / 300 : wgoal[ch];
+            if (!fadeOut && frame >= 300 && (srand32() & 255) == 0)
+                wgoal[ch] = 6 + (srand32() % 5);
+            if (want != wvol[ch] && (fadeOut || (frame & 15) == ch * 8 || frame < 300)) {
+                wvol[ch] += want > wvol[ch] ? 1 : -1;
+                water_volume(ch, wvol[ch]);
+            }
+        }
         while (evTail != evHead) {
             int kind = evKind[evTail], x = evX[evTail];
             evTail = (evTail + 1) % EVQ;
@@ -180,6 +211,11 @@ void sound_task(void)
     }
 
 out:
+    for (ch = 0; ch < 2; ch++)
+        if (pervol[ch]) {
+            DeleteIORequest((struct IORequest *)pervol[ch]);
+            pervol[ch] = NULL;
+        }
     for (ch = 0; ch < 4; ch++) {
         if (io[ch]) {
             if (busy[ch]) {

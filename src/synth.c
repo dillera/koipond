@@ -59,22 +59,138 @@ static void bubble(LONG *mix, LONG n, LONG at, LONG hz, LONG ms, LONG amp, int w
     }
 }
 
+/* ------------------------------------------------------------ water
+ *
+ * The spout's trickle, built to loop without seams: a soft band of rushing
+ * noise whose level gurgles and swells, many small quiet bubbles (most
+ * barely there, a few nearer), surface patter, and now and then a deeper
+ * glug. Everything wraps round the loop's end. Its own, lower rate keeps
+ * it warm rather than hissy. */
+#define WINC1 ((ULONG)(4294967296.0 / WATER_RATE))
+
+/* a smooth random level round the loop: M control points eased between,
+ * the last easing back into the first; Q15 */
+static LONG env_at(const WORD *pt, int m, LONG step, LONG i)
+{
+    LONG pos = i * step;                /* in 1/65536 control points */
+    int j = (int)(pos >> 16) % m;
+    LONG f = (pos >> 8) & 255, a = pt[j], b = pt[(j + 1) % m];
+    f = f * f * (768 - 2 * f) >> 16;
+    return a + ((b - a) * f >> 8);
+}
+
+static void wbubble(LONG *mix, LONG n, LONG at, LONG hz, LONG tau, LONG amp, int risepct)
+{
+    ULONG ph = 0, inc = WINC1 * (ULONG)hz;
+    LONG len = tau * 4, k = 65536 - 65536 / tau, env = amp << 8, i;
+    ULONG rise = inc / 100 * (ULONG)risepct / (ULONG)len;
+    for (i = 0; i < len; i++) {
+        LONG p = at + i, e = env >> 8;
+        if (p >= n)
+            p -= n;
+        if (i < 6)
+            e = e * (i + 1) / 6;        /* no click at the start */
+        mix[p] += SINP(ph) * e >> 14;
+        ph += inc;
+        inc += rise;
+        env = (env >> 8) * k >> 8;
+    }
+}
+
 void synth_water(LONG *mix, BYTE *out, LONG n, ULONG seed)
 {
-    LONG i, lp = 0, count = n / 260;
-    srs = seed;
+    static WORD gurgle[512], swell[64];
+    int mg = (int)(n / 380), ms = (int)(n / 9000), pass, j;
+    LONG sg, sw, i, y1 = 0, y1b = 0, y2 = 0, sum = 0, scale;
+
+    if (mg > 512) mg = 512;
+    if (ms > 64) ms = 64;
+    if (ms < 2) ms = 2;
+    srs = seed * 2654435761UL + 1;
+    for (j = 0; j < mg; j++) {
+        LONG u = noise() & 0x7fff;
+        gurgle[j] = (WORD)(6000 + (u * u >> 15) * 25000 / 32768 + (noise() & 1023));
+    }
+    for (j = 0; j < ms; j++)
+        swell[j] = (WORD)(19000 + ((noise() & 0x7fff) * 13000 >> 15));
+    sg = ((LONG)mg << 16) / n;
+    sw = ((LONG)ms << 16) / n;
+
+    /* the rush: noise band-passed between ~300 Hz and ~1.4 kHz (two
+     * low-poles less a slow one), run round the loop twice so the filters
+     * arrive at the seam settled */
+    for (pass = 0; pass < 2; pass++) {
+        srs = seed;
+        for (i = 0; i < n; i++) {
+            LONG x = noise() >> 3;
+            y1 += (x - y1) * 18500 >> 15;
+            y1b += (y1 - y1b) * 18500 >> 15;
+            y2 += (x - y2) * 5300 >> 15;
+            if (pass) {
+                LONG g = env_at(gurgle, mg, sg, i), w = env_at(swell, ms, sw, i);
+                LONG bed = (y1b - y2) * (11000 + (g * 21000 >> 15)) >> 15;
+                mix[i] = bed * w >> 15;
+            }
+        }
+    }
+
+    srs = seed * 7 + 3;
+    for (i = 0; i < n; i += 8) {
+        LONG g = env_at(gurgle, mg, sg, i), u, a;
+        /* bubbles, ~170 a second at full flow: mostly small and faint */
+        if ((noise() & 0xffff) < g * 8 * 170 * 2 / WATER_RATE) {
+            u = noise() & 0x7fff;
+            a = noise() & 0x7fff;
+            {
+                LONG hz = 550 + ((u * u >> 15) * 2000 >> 15);
+                LONG amp = (((a * a >> 15) * a >> 15) * 1700 >> 15) * g >> 15;
+                wbubble(mix, n, i, hz, 15 + 26460 / hz, amp + 60, 8 + (noise() & 15));
+            }
+        }
+        /* a deeper glug, a couple of times a second */
+        if ((noise() & 0xffff) < 80) {
+            u = noise() & 0x7fff;
+            wbubble(mix, n, i, 170 + (u * 160 >> 15), 150 + (u * 170 >> 15),
+                    260 + ((noise() & 0x7fff) * 420 >> 15), 20);
+        }
+        /* patter: the odd small splash where the stream meets the surface */
+        if ((noise() & 0xffff) < g * 8 * 50 * 2 / WATER_RATE) {
+            LONG amp = 60 + ((noise() & 0x7fff) * 180 >> 15), k;
+            for (k = 0; k < 10; k++) {
+                LONG p = i + k;
+                if (p >= n)
+                    p -= n;
+                mix[p] += (noise() >> 6) * amp >> 9;
+                amp = amp * 12 >> 4;
+            }
+        }
+    }
+
+    /* soften the top end of everything, round the loop twice again */
+    {
+        LONG y = 0;
+        for (pass = 0; pass < 2; pass++)
+            for (i = 0; i < n; i++) {
+                y += (mix[i] - y) * 21000 >> 15;
+                if (pass)
+                    mix[i] = y;
+            }
+    }
+
+    /* level by the average, not the peak, and round off the few loud
+     * moments instead of letting them set the volume */
+    for (i = 0; i < n; i++)
+        sum += (mix[i] < 0 ? -mix[i] : mix[i]) >> 4;
+    sum = (sum << 4) / n;
+    scale = sum > 0 ? (19L << 16) / sum : 1;
     for (i = 0; i < n; i++) {
-        /* a soft hiss under the bubbles */
-        lp += (noise() - lp) >> 3;
-        mix[i] = lp >> 5;
+        LONG y = mix[i] * scale >> 16, a = y < 0 ? -y : y;
+        if (a > 56)
+            a = 56 + (a - 56) / 3;
+        if (a > 118)
+            a = 118;
+        out[i] = (BYTE)(y < 0 ? -a : a);
     }
-    for (i = 0; i < count; i++) {
-        LONG at = (LONG)((ULONG)noise() & 0x7fff) * n / 32768;
-        LONG hz = 380 + ((ULONG)noise() & 0x7ff) * 3 / 2;
-        LONG ms = 6 + ((ULONG)noise() & 31);
-        bubble(mix, n, at, hz, ms, 900 + ((ULONG)noise() & 1023), 1);
-    }
-    finish(mix, out, n, 100);
 }
 
 void synth_tock(LONG *mix, BYTE *out, LONG n)
