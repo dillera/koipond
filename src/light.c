@@ -32,12 +32,12 @@ static void animated(ULONG t, UBYTE *rgb)       /* entries 1 .. GLINT_BASE+GLINT
     }
     for (g = 0; g < GLINTS; g++) {
         if (glint[g] > 0)
-            glint[g] = glint[g] > 36 ? glint[g] - 36 : 0;
-        else if (lrand() < 3)
+            glint[g] = glint[g] > 60 ? glint[g] - 60 : 0;
+        else if (lrand() < 2 && (lrand() & 1))
             glint[g] = 255;
         for (c = 0; c < 3; c++) {
             LONG lo = glint_rgb[c];
-            *o++ = (UBYTE)(lo + ((235 - lo) * glint[g] >> 8));
+            *o++ = (UBYTE)(lo + ((220 - lo) * glint[g] * 3 >> 10));
         }
     }
 }

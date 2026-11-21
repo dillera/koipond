@@ -239,6 +239,25 @@ ULONG (*scene_clock)(void);
 ULONG scene_prof[6];
 #define PROF(k) do { if (scene_clock) { ULONG t_ = scene_clock(); scene_prof[k] += t_ - pt_; pt_ = t_; } } while (0)
 
+/* a dragonfly's shadow on the water: a body stroke and a wing stroke */
+static void dragon_shadow(const Dragonfly *d)
+{
+    UWORD a = (UWORD)(d->angle * (65536 / DF_ANGLES));
+    LONG cx = ((d->x + 8) << 4) + d->h * 9, cy = ((d->y + 8) << 4) + d->h * 12;
+    LONG c = COS(a), s = SIN(a);
+    Pt p, q;
+    p.x = (WORD)(cx + (c * 72 >> 14));
+    p.y = (WORD)(cy + (s * 72 >> 14));
+    q.x = (WORD)(cx - (c * 100 >> 14));
+    q.y = (WORD)(cy - (s * 100 >> 14));
+    line_lut(p, q, lut_shadow[1], 1);
+    p.x = (WORD)(cx + (c * 24 >> 14) - (s * 96 >> 14));
+    p.y = (WORD)(cy + (s * 24 >> 14) + (c * 96 >> 14));
+    q.x = (WORD)(cx + (c * 24 >> 14) + (s * 96 >> 14));
+    q.y = (WORD)(cy + (s * 24 >> 14) - (c * 96 >> 14));
+    line_lut(p, q, lut_shadow[1], 1);
+}
+
 const UBYTE *scene_render(const World *w)
 {
     ULONG pt_ = scene_clock ? scene_clock() : 0;
@@ -266,6 +285,8 @@ const UBYTE *scene_render(const World *w)
     for (i = 0; i < w->nflt; i++)
         if (w->flt[i].h > 0)
             floater(&w->flt[i]);
+    for (i = 0; i < DRAGONS; i++)
+        dragon_shadow(&w->df[i]);
 
     PROF(4);
     for (i = 0; i < NTILES; i++) {

@@ -18,6 +18,7 @@
 #include <graphics/gfxbase.h>
 #include <graphics/videocontrol.h>
 #include <graphics/modeid.h>
+#include <graphics/sprite.h>
 #include <dos/dos.h>
 #include <proto/exec.h>
 #include <proto/intuition.h>
@@ -61,6 +62,7 @@ static struct timerequest treq;
 
 /* run from a Shell with STATS to have frame rate and costs printed */
 static volatile ULONG frames, simTicks;
+static BOOL stats;
 static ULONG drawTime, c2pTime, simTime, efreq;
 
 static ULONG eclock(void)
@@ -74,6 +76,79 @@ extern ULONG (*scene_clock)(void);
 extern ULONG scene_prof[6];
 #define US(t) ((unsigned long)((t) / frames * 1000 / (efreq / 1000)))
 static UBYTE rgb8[256 * 3];
+
+/* the dragonflies' sprite images: one set per dragonfly, since a sprite
+ * image can only be on one hardware sprite at a time */
+static struct ExtSprite *dfs[DRAGONS][DF_ANGLES][DF_FRAMES][2];
+static struct ExtSprite *dfCur[DRAGONS][2];
+static struct BitMap *dfBm;
+static BOOL dfOk;
+static const UBYTE dfHw[DRAGONS][2] = { { 2, 6 }, { 3, 7 } };   /* body, wings */
+
+static BOOL make_sprites(void)
+{
+    int d, a, f, p, y;
+    dragon_images();
+    dfBm = AllocBitMap(16, 16, 2, BMF_CLEAR, NULL);
+    if (!dfBm)
+        return FALSE;
+    for (d = 0; d < DRAGONS; d++)
+        for (a = 0; a < DF_ANGLES; a++)
+            for (f = 0; f < DF_FRAMES; f++)
+                for (p = 0; p < 2; p++) {
+                    for (y = 0; y < 16; y++) {
+                        *(UWORD *)(dfBm->Planes[0] + y * dfBm->BytesPerRow) = df_img[a][f][p][y][0];
+                        *(UWORD *)(dfBm->Planes[1] + y * dfBm->BytesPerRow) = df_img[a][f][p][y][1];
+                    }
+                    dfs[d][a][f][p] = AllocSpriteData(dfBm, SPRITEA_Width, 16, TAG_DONE);
+                    if (!dfs[d][a][f][p])
+                        return FALSE;
+                }
+    for (d = 0; d < DRAGONS; d++)
+        for (p = 0; p < 2; p++) {
+            if (GetExtSprite(dfs[d][0][0][p], GSTAG_SPRITE_NUM, dfHw[d][p], TAG_DONE) < 0)
+                return FALSE;
+            dfCur[d][p] = dfs[d][0][0][p];
+        }
+    return TRUE;
+}
+
+static void free_sprites(void)
+{
+    int d, a, f, p;
+    for (d = 0; d < DRAGONS; d++)
+        for (p = 0; p < 2; p++)
+            if (dfCur[d][p])
+                FreeSprite(dfCur[d][p]->es_SimpleSprite.num);
+    for (d = 0; d < DRAGONS; d++)
+        for (a = 0; a < DF_ANGLES; a++)
+            for (f = 0; f < DF_FRAMES; f++)
+                for (p = 0; p < 2; p++)
+                    if (dfs[d][a][f][p])
+                        FreeSpriteData(dfs[d][a][f][p]);
+    if (dfBm)
+        FreeBitMap(dfBm);
+}
+
+/* every frame: each dragonfly's image for its heading and wingbeat */
+static void move_sprites(void)
+{
+    int d, p;
+    if (!dfOk)
+        return;
+    ObtainSemaphore(&displayLock);
+    for (d = 0; d < DRAGONS; d++) {
+        Dragonfly df = *(Dragonfly *)&dragon[d];
+        for (p = 0; p < 2; p++) {
+            struct ExtSprite *want = dfs[d][df.angle][df.frame][p];
+            if (want != dfCur[d][p] &&
+                ChangeExtSprite(&scr->ViewPort, dfCur[d][p], want, TAG_DONE))
+                dfCur[d][p] = want;
+            MoveSprite(&scr->ViewPort, &dfCur[d][p]->es_SimpleSprite, df.x, df.y - yofs);
+        }
+    }
+    ReleaseSemaphore(&displayLock);
+}
 
 /* ------------------------------------------------------------ tasks */
 
@@ -115,7 +190,8 @@ static void sim_task(void)
 static void paint_task(void)
 {
     struct MsgPort *safe = CreateMsgPort();
-    int cur = 1, full = 0;
+    int cur = 1, full = 0, timed = 0;
+    ULONG tstart = 0;
     BOOL canDraw = TRUE;
 
     if (safe) {
@@ -160,6 +236,19 @@ static void paint_task(void)
             if (TimerBase)
                 c2pTime += eclock() - t0;
             frames++;
+        }
+        /* while the pond fades in, see how fast this machine paints it,
+         * and if it struggles let a few koi go before anyone notices */
+        if (TimerBase && !stats && ++timed <= 15) {
+            if (timed == 3)
+                tstart = eclock();
+            else if (timed == 15 && efreq) {
+                ULONG ms = (eclock() - tstart) / (efreq / 1000) / 12;
+                if (ms > 90)
+                    sim_set_count(6);
+                else if (ms > 60)
+                    sim_set_count(7);
+            }
         }
         ObtainSemaphore(&displayLock);
         if (ChangeScreenBuffer(scr, sb[cur])) {
@@ -218,9 +307,10 @@ static void light_task(void)
                 break;
             }
         } else if (fade < 256) {
-            fade += 4;
+            fade += 2;
         }
         load_palette(t++, fade > 256 ? 256 : fade);
+        move_sprites();
     }
     task_done(sigLight);
 }
@@ -357,7 +447,7 @@ int main(int argc, char **argv)
 {
     int rc = 20;
     ULONG waitfor = 0;
-    BOOL stats = argc > 1 && (argv[1][0] | 0x20) == 's';
+    stats = argc > 1 && (argv[1][0] | 0x20) == 's';
 
     IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39);
     GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
@@ -396,6 +486,7 @@ int main(int argc, char **argv)
         goto out;
     }
 
+    dfOk = make_sprites();
     lightTask = spawn("koi.light", 5, light_task, 4096);
     paintTask = spawn("koi.paint", -1, paint_task, 16384);
     simTask = spawn("koi.sim", 1, sim_task, 8192);
@@ -429,6 +520,7 @@ stop:
     simTask = paintTask = lightTask = soundTask = NULL;
 
 out:
+    free_sprites();
     close_display();
     if (stats && simTicks && frames)
         printf("%lu frames in %lu ticks: %lu.%lu fps; paint %lu us, c2p %lu us a frame; "

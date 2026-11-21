@@ -34,6 +34,8 @@ typedef struct {
     WORD surface;           /* ticks left nosing the surface */
     WORD target;            /* pellet being chased, or -1 */
     WORD hunger;
+    LONG gx, gy;            /* where it's idly heading, 1/256 px */
+    WORD roam;              /* ticks until it picks somewhere else */
     UBYTE variety;
 } Koi;
 
@@ -419,32 +421,63 @@ static void koi_step(int idx)
             continue;
         if (dz < 0)
             dz = -dz;
-        if (dz >= 80)
-            continue;
         for (jj = 0; jj < NJ; jj += 4) {
             LONG dx = (o->x[jj] - hx) >> 8, dy = (o->y[jj] - hy) >> 8;
-            LONG R = (k->len + o->len) / 5 + 6, d2;
+            LONG R = (k->len + o->len) / 4 + 8, d2;
             if (dx > R || dx < -R || dy > R || dy < -R)
                 continue;
             d2 = dx * dx + dy * dy;
             if (d2 < R * R) {
                 WORD rel = (WORD)(iatan2(dy, dx) - k->heading);
                 if (rel > -14000 && rel < 14000) {
+                    /* at different depths they can pass over each other */
                     LONG d = isqrt(d2);
-                    want += (rel > 0 ? -1 : 1) * (R - d) * 30;
+                    want += (rel > 0 ? -1 : 1) * (R - d) * (dz < 80 ? 40 : 14);
                     if (k->speed > 60)
                         k->speed -= 2;
                 }
             }
         }
-        if (k->target < 0 && ((tick + idx) & 3) == 0) {
+        if (k->target < 0 && (idx % 3) == 0 && ((tick + idx) & 3) == 0) {
             LONG dx = (o->x[0] - hx) >> 8, dy = (o->y[0] - hy) >> 8;
             if (dx < 70 && dx > -70 && dy < 70 && dy > -70 && dx * dx + dy * dy < 70 * 70) {
                 WORD rel = (WORD)(iatan2(dy, dx) - k->heading);
                 if (rel > -6000 && rel < 6000)
-                    want += (WORD)(o->heading - k->heading) / 12;
+                    want += (WORD)(o->heading - k->heading) / 24;
             }
         }
+    }
+
+    /* somewhere to go: an open patch of water, changed now and then, so
+     * the koi use the whole pond instead of trailing round its edge */
+    if (--k->roam <= 0) {
+        /* of a few open spots, the one furthest from the other koi */
+        LONG best = -1;
+        int tries;
+        for (tries = 0; tries < 24; tries++) {
+            LONG x = (LONG)(24 + RND(POND_W - 48)) << 8, y = (LONG)(24 + RND(POND_H - 48)) << 8;
+            LONG near = 0x7fffffff;
+            if (field_at(x, y) < 22)
+                continue;
+            for (j = 0; j < nkoi; j++) {
+                LONG dx = (koi[j].x[0] - x) >> 8, dy = (koi[j].y[0] - y) >> 8;
+                if (j != idx && dx * dx + dy * dy < near)
+                    near = dx * dx + dy * dy;
+            }
+            if (near > best) {
+                best = near;
+                k->gx = x;
+                k->gy = y;
+            }
+        }
+        k->roam = 300 + RND(600);
+    }
+    if (k->target < 0) {
+        LONG dx = (k->gx - hx) >> 8, dy = (k->gy - hy) >> 8;
+        if (dx * dx + dy * dy > 30 * 30)
+            want += (WORD)(iatan2(dy, dx) - k->heading) / 20;
+        else
+            k->roam = 0;
     }
 
     /* food */
@@ -639,6 +672,11 @@ static void spawn(void)
     }
 }
 
+void dragon_dipped(LONG x, LONG y)
+{
+    ripple(x, y, 8);
+}
+
 void sim_init(ULONG seed)
 {
     static const UBYTE cast[MAX_KOI] = {
@@ -652,10 +690,17 @@ void sim_init(ULONG seed)
     for (i = 0; i < nkoi; i++)
         init_koi(i, cast[i]);
     gen_floats();
+    dragon_init();
     nrip = nflt = 0;
     nextLeaf = 100;
     nextPetal = 400;
     nextSpout = 10;
+}
+
+void sim_set_count(int n)
+{
+    if (n > 0 && n < nkoi)
+        nkoi = n;
 }
 
 void sim_step(void)
@@ -674,6 +719,7 @@ void sim_step(void)
     }
     floats_step();
     spawn();
+    dragon_step(tick);
 }
 
 /* ------------------------------------------------------------ poses */
@@ -868,4 +914,6 @@ void sim_snapshot(World *w)
     }
     w->nflt = nflt;
     memcpy(w->flt, flt, nflt * sizeof(Floater));
+    for (i = 0; i < DRAGONS; i++)
+        w->df[i] = dragon[i];
 }

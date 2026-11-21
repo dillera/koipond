@@ -12,7 +12,7 @@ CFLAGS  := -std=gnu99 -Wall -Wno-missing-braces -O2 -m68020 -mtune=68030 \
            -msoft-float -fomit-frame-pointer -mcrt=nix20 -Isrc
 LDFLAGS := -m68020 -msoft-float -mcrt=nix20
 
-CORE := src/sim.c src/scene.c src/raster.c src/c2p.c src/fixmath.c src/light.c src/synth.c
+CORE := src/sim.c src/scene.c src/raster.c src/c2p.c src/fixmath.c src/light.c src/synth.c src/dragon.c
 SRCS := $(CORE) src/main.c src/sound.c
 GEN  := build/gen/pond_data.c
 OBJS := $(SRCS:src/%.c=build/obj/%.o) build/obj/gen/pond_data.o

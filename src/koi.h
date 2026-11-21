@@ -58,6 +58,15 @@ typedef struct {
     UBYTE pad;
 } Ripple;
 
+#define DRAGONS 2
+#define DF_ANGLES 16
+#define DF_FRAMES 3
+
+typedef struct {
+    WORD x, y, h;       /* sprite top left, px; height above the water */
+    UBYTE angle, frame;
+} Dragonfly;
+
 typedef struct {
     ULONG tick;
     WORD nkoi, nrip, nflt;
@@ -65,6 +74,7 @@ typedef struct {
     KoiPose koi[MAX_KOI];
     Ripple rip[MAX_RIPPLES];
     Floater flt[MAX_FLOATS];
+    Dragonfly df[DRAGONS];
 } World;
 
 /* sim.c */
@@ -72,9 +82,18 @@ void sim_init(ULONG seed);
 void sim_step(void);
 void sim_snapshot(World *w);
 void sim_feed(WORD x, WORD y);          /* pixel coordinates */
+void sim_set_count(int n);              /* fewer koi for slow machines */
 extern UBYTE koi_tex[MAX_KOI][TEX_V * TEX_U];
 extern UBYTE koi_fins[MAX_KOI][4];     /* lut_fin rows: pectoral membrane, ray; tail membrane, ray */
 extern UBYTE float_tex[4][8 * 8];
+
+/* dragon.c: hardware sprite dragonflies */
+extern volatile Dragonfly dragon[DRAGONS];
+extern UWORD df_img[DF_ANGLES][DF_FRAMES][2][16][2];
+void dragon_init(void);
+void dragon_step(ULONG tick);
+void dragon_images(void);
+void dragon_dipped(LONG x, LONG y);     /* sim.c: 1/256 px */
 
 /* scene.c: draw a world into the chunky frame; returns the tiles the
  * display buffer two frames back needs refreshed */
