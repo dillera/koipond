@@ -1,12 +1,14 @@
-/* Drawing the pond on OCS/ECS: the CPU scan-fills polygons into one-plane
- * masks (screen-aligned scratch planes in chip RAM) and the blitter stamps
+/* Drawing the pond on OCS/ECS: the blitter draws and fills polygons into
+ * one-plane masks (screen-aligned scratch planes in chip RAM), then stamps
  * them into the six bitplanes, never where something stands above the
- * water. The half-brite plane does the shading: a koi's shadow is one
- * plane set beneath it, its flanks a half-brite rim, a deep koi all
- * half-brite. 68000 maths: 16-bit multiplies and divides only. */
+ * water. The half-brite plane does the shading: a koi's shadow is its
+ * body's mask set in plane 5 a little way off, its flanks a half-brite
+ * rim, a deep koi all half-brite. 68000 maths: 16-bit multiplies and
+ * divides only. */
 #include <exec/types.h>
 #include <hardware/custom.h>
 #include <hardware/blit.h>
+#include <hardware/dmabits.h>
 #include <proto/graphics.h>
 #include "../koi.h"
 #include "pond_ecs.h"
@@ -14,20 +16,22 @@
 
 #define CUSTOM ((volatile struct Custom *)0xdff000)
 
-UBYTE *ecs_scratch[2];                  /* chip: [0] the body, [1] a layer */
-UBYTE *ecs_bg, *ecs_above;
-static KoiLook looks[MAX_KOI];
-
-static WORD divs(LONG a, WORD b)        /* 32/16 divide, result clamped */
+/* wait for the blitter (owned): read once first, as early Agnus may not
+ * show it busy straight after a start */
+static inline void bwait(void)
 {
-    LONG lim = (LONG)(b < 0 ? -b : b) << 15;
-    if (a >= lim)
-        return b < 0 ? -32767 : 32767;
-    if (a <= -lim)
-        return b < 0 ? 32767 : -32767;
-    __asm__("divs.w %1,%0" : "+d"(a) : "d"(b));
-    return (WORD)a;
+    (void)CUSTOM->dmaconr;
+    while (CUSTOM->dmaconr & DMAF_BLTDONE)
+        ;
 }
+
+UBYTE *ecs_scratch[2];                  /* chip: [0] the body, [1] a layer */
+#define ST_N (2 * NJ - 1)               /* body stations (below) */
+ULONG dtime[D_N];
+BOOL dprof;
+#define DT0 ULONG dt0_ = dprof ? lines_now() : 0
+#define DT1(k) do { if (dprof) dtime[k] += lines_now() - dt0_; } while (0)
+static KoiLook looks[MAX_KOI];
 
 static void box_add(Box *b, int x0, int y0, int x1, int y1)
 {
@@ -49,95 +53,186 @@ static void box_add(Box *b, int x0, int y0, int x1, int y1)
 
 /* ------------------------------------------------------------ fill */
 
-/* Scan-fill a polygon (even-odd) of n points (1/16 px), offset by dx,dy,
- * into a one-plane mask. mode: F_OR sets the bits, F_NOTABOVE sets them
- * only where nothing stands above the water, F_CLIP only where clip has
- * bits (the body, for patterns); stipple sets every other pixel. */
+/* Polygons are filled by the blitter. Each edge is drawn top to bottom in
+ * line mode, exclusive-or, one dot a row, into a clear mask plane; one
+ * fill blit then fills between the dots along every row. The top dot of
+ * each edge is cancelled first, so where one edge ends and the next goes
+ * on down, the row toggles once. Overlapping polygons would cancel, so
+ * only shapes that don't overlap share a fill. The CPU just works out
+ * each line's registers, and clips polygons that leave the screen. */
 #define POLY_MAX 40
+#define CLIP_MAX (POLY_MAX + 8)
 
-void fill_poly(UBYTE *plane, const Pt *v, int n, int dx, int dy, int mode, int stipple,
-               const UBYTE *clip, Box *box)
+static void rect(const Box *b, LONG *off, UWORD *words, UWORD *rows);
+
+/* keep the side of x (or y) = lim where in(v) holds */
+static int clip_side(const WORD *in, int n, WORD *out, int axis, int lim, int below)
 {
-    struct { LONG x; WORD s, y0, y1; } e[POLY_MAX];
-    UBYTE act[POLY_MAX], ord[POLY_MAX];
-    LONG xs[POLY_MAX];
-    int ne = 0, na = 0, i, j, next = 0, jmin = POND_H, jmax = 0;
+    int i, m = 0;
+    for (i = 0; i < n; i++) {
+        const WORD *a = in + 2 * i, *b = in + 2 * (i + 1 < n ? i + 1 : 0);
+        int ain = below ? a[axis] <= lim : a[axis] >= lim;
+        int bin = below ? b[axis] <= lim : b[axis] >= lim;
+        if (ain) {
+            out[m++] = a[0];
+            out[m++] = a[1];
+        }
+        if (ain != bin && m < 2 * CLIP_MAX - 2) {
+            int o = axis ^ 1;
+            WORD d = b[axis] - a[axis];
+            out[m + axis] = lim;
+            out[m + o] = a[o] + DIVS16(MULS16(b[o] - a[o], lim - a[axis]), d);
+            m += 2;
+        }
+        if (m >= 2 * CLIP_MAX - 2)
+            break;
+    }
+    return m / 2;
+}
 
+static void line_xor(UBYTE *plane, WORD x0, WORD y0, WORD x1, WORD y1)
+{
+    WORD dx, dy, sd, ld, err;
+    UWORD con1;
+    UBYTE *at;
+    if (y0 == y1)
+        return;                         /* no rows: no toggles */
+    if (y0 > y1) {
+        WORD t = x0; x0 = x1; x1 = t;
+        t = y0; y0 = y1; y1 = t;
+    }
+    dx = x1 - x0;
+    dy = y1 - y0;
+    /* octant (SUD, SUL, AUL): always down, maybe left */
+    if (dx < 0) {
+        dx = -dx;
+        con1 = dx >= dy ? 0x14 : 0x08;
+    } else {
+        con1 = dx >= dy ? 0x10 : 0x00;
+    }
+    if (dx >= dy) {
+        ld = dx;
+        sd = dy;
+    } else {
+        ld = dy;
+        sd = dx;
+    }
+    err = 4 * sd - 2 * ld;
+    con1 |= LINEMODE | ONEDOT | (err < 0 ? SIGNFLAG : 0);
+    at = plane + MULS16(y0, ECS_BPR) + (x0 >> 3);
+    bwait();
+    *at ^= 0x80 >> (x0 & 7);            /* cancel the top dot */
+    CUSTOM->bltcon0 = ((x0 & 15) << 12) | SRCA | SRCC | DEST | 0x4a;
+    CUSTOM->bltcon1 = con1;
+    CUSTOM->bltbmod = 4 * sd;
+    CUSTOM->bltamod = 4 * (sd - ld);
+    *(volatile WORD *)((volatile UBYTE *)CUSTOM + 0x52) = err;     /* BLTAPTL */
+    CUSTOM->bltcpt = (APTR)((ULONG)at & ~1UL);
+    CUSTOM->bltdpt = (APTR)((ULONG)at & ~1UL);
+    CUSTOM->bltsize = ((ld + 1) << 6) | 2;
+}
+
+/* draw a polygon's edges (1/16 px, offset by dx,dy) into a mask, ready
+ * to fill; grows box by what it covers */
+void poly_edges(UBYTE *plane, const Pt *v, int n, int dx, int dy, Box *box)
+{
+    WORD p[2 * CLIP_MAX], q[2 * CLIP_MAX];
+    WORD x0 = 32767, y0 = 32767, x1 = -32768, y1 = -32768;
+    int i;
+    DT0;
     if (n > POLY_MAX)
         n = POLY_MAX;
     for (i = 0; i < n; i++) {
-        WORD ax = v[i].x + dx, ay = v[i].y + dy;
-        WORD bx = v[i + 1 < n ? i + 1 : 0].x + dx, by = v[i + 1 < n ? i + 1 : 0].y + dy;
-        int j0, j1, k;
-        WORD s;
-        if (ay > by) {
-            WORD t = ax; ax = bx; bx = t;
-            t = ay; ay = by; by = t;
-        }
-        j0 = (ay + 7) >> 4;
-        j1 = (by + 7) >> 4;
-        if (j0 < 0) j0 = 0;
-        if (j1 > POND_H) j1 = POND_H;
-        if (j0 >= j1)
-            continue;
-        s = divs((LONG)(bx - ax) << 8, (WORD)(by - ay));      /* 1/256 px a row */
-        for (k = ne; k > 0 && e[ord[k - 1]].y0 > j0; k--)
-            ord[k] = ord[k - 1];
-        ord[k] = ne;
-        e[ne].s = s;
-        e[ne].x = ((LONG)ax << 4) + (((WORD)(j0 * 16 + 8 - ay) * (LONG)s) >> 4);
-        e[ne].y0 = j0;
-        e[ne].y1 = j1;
-        ne++;
-        if (j0 < jmin) jmin = j0;
-        if (j1 > jmax) jmax = j1;
+        WORD x = (v[i].x + dx + 8) >> 4, y = (v[i].y + dy + 8) >> 4;
+        p[2 * i] = x;
+        p[2 * i + 1] = y;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
     }
-    for (j = jmin; j < jmax; j++) {
-        int k, m = 0;
-        UWORD pat = stipple ? ((j & 1) ? 0xaaaa : 0x5555) : 0xffff;
-        UWORD *row = (UWORD *)(plane + j * ECS_BPR);
-        const UWORD *crow = (const UWORD *)(clip + j * ECS_BPR);
-        while (next < ne && e[ord[next]].y0 == j)
-            act[na++] = ord[next++];
-        for (k = 0; k < na; k++) {
-            LONG x;
-            int q;
-            if (e[act[k]].y1 <= j) {
-                act[k--] = act[--na];
-                continue;
-            }
-            x = e[act[k]].x;
-            for (q = m; q > 0 && xs[q - 1] > x; q--)
-                xs[q] = xs[q - 1];
-            xs[q] = x;
-            m++;
-        }
-        for (k = 0; k + 1 < m; k += 2) {
-            int a = (int)((xs[k] + 127) >> 8), b = (int)((xs[k + 1] + 127) >> 8), w, w1;
-            if (a < 0) a = 0;
-            if (b > POND_W) b = POND_W;
-            if (a >= b)
-                continue;
-            if (box)
-                box_add(box, a, j, b, j + 1);
-            w = a >> 4;
-            w1 = (b - 1) >> 4;
-            for (; w <= w1; w++) {
-                UWORD bits = pat;
-                if (w == a >> 4)
-                    bits &= 0xffff >> (a & 15);
-                if (w == w1)
-                    bits &= 0xffff << (15 - ((b - 1) & 15));
-                if (mode == F_NOTABOVE)
-                    bits &= ~crow[w];
-                else if (mode == F_CLIP)
-                    bits &= crow[w];
-                row[w] |= bits;
-            }
-        }
-        for (k = 0; k < na; k++)
-            e[act[k]].x += e[act[k]].s;
+    if (x1 < 0 || y1 < 0 || x0 >= POND_W || y0 >= POND_H) {
+        DT1(D_EDGES);
+        return;
     }
+    if (x0 < 0 || y0 < 0 || x1 >= POND_W || y1 >= POND_H) {
+        n = clip_side(p, n, q, 0, 0, 0);
+        n = clip_side(q, n, p, 0, POND_W - 1, 1);
+        n = clip_side(p, n, q, 1, 0, 0);
+        n = clip_side(q, n, p, 1, POND_H - 1, 1);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 >= POND_W) x1 = POND_W - 1;
+        if (y1 >= POND_H) y1 = POND_H - 1;
+    }
+    if (n < 3) {
+        DT1(D_EDGES);
+        return;
+    }
+    /* what every line shares */
+    bwait();
+    CUSTOM->bltadat = 0x8000;
+    CUSTOM->bltbdat = 0xffff;
+    CUSTOM->bltafwm = 0xffff;
+    CUSTOM->bltalwm = 0xffff;
+    CUSTOM->bltcmod = ECS_BPR;
+    CUSTOM->bltdmod = ECS_BPR;
+    for (i = 0; i < n; i++) {
+        int j = i + 1 < n ? i + 1 : 0;
+        line_xor(plane, p[2 * i], p[2 * i + 1], p[2 * j], p[2 * j + 1]);
+    }
+    box_add(box, x0, y0, x1 + 1, y1 + 1);
+    DT1(D_EDGES);
+}
+
+/* fill between the edges over a box: a descending blit, inclusive */
+void poly_fill(UBYTE *plane, const Box *b)
+{
+    LONG off;
+    UWORD words, rows, mod;
+    DT0;
+    if (b->x1 <= b->x0)
+        return;
+    rect(b, &off, &words, &rows);
+    mod = ECS_BPR - words * 2;
+    off += MULS16(rows - 1, ECS_BPR) + (words - 1) * 2;     /* the last word */
+    bwait();
+    CUSTOM->bltcon0 = SRCA | DEST | 0xf0;
+    CUSTOM->bltcon1 = BLITREVERSE | FILL_OR;
+    CUSTOM->bltafwm = 0xffff;
+    CUSTOM->bltalwm = 0xffff;
+    CUSTOM->bltamod = CUSTOM->bltdmod = mod;
+    CUSTOM->bltapt = (APTR)(plane + off);
+    CUSTOM->bltdpt = (APTR)(plane + off);
+    CUSTOM->bltsize = (rows << 6) | words;
+    DT1(D_FILL);
+}
+
+/* every other pixel of a mask, in a checker: even rows then odd ones */
+void poly_stipple(UBYTE *plane, const Box *b)
+{
+    LONG off;
+    UWORD words, rows, mod;
+    int k;
+    DT0;
+    if (b->x1 <= b->x0)
+        return;
+    rect(b, &off, &words, &rows);
+    mod = 2 * ECS_BPR - words * 2;
+    for (k = 0; k < 2 && k < rows; k++) {
+        int y = b->y0 + k;
+        bwait();
+        CUSTOM->bltcon0 = SRCA | DEST | 0xc0;           /* A and B: B fixed */
+        CUSTOM->bltcon1 = 0;
+        CUSTOM->bltbdat = (y & 1) ? 0xaaaa : 0x5555;
+        CUSTOM->bltafwm = 0xffff;
+        CUSTOM->bltalwm = 0xffff;
+        CUSTOM->bltamod = CUSTOM->bltdmod = mod;
+        CUSTOM->bltapt = (APTR)(plane + off + k * ECS_BPR);
+        CUSTOM->bltdpt = (APTR)(plane + off + k * ECS_BPR);
+        CUSTOM->bltsize = (((rows - k + 1) >> 1) << 6) | words;
+    }
+    DT1(D_FILL);
 }
 
 /* ------------------------------------------------------------ blitter */
@@ -156,12 +251,13 @@ void blit_colour(UBYTE *const *dst, const UBYTE *mask, const Box *b, int colour,
     LONG off;
     UWORD words, rows, mod;
     int p;
+    DT0;
     if (b->x1 <= b->x0)
         return;
     rect(b, &off, &words, &rows);
     mod = ECS_BPR - words * 2;
     for (p = p0; p <= p1; p++) {
-        WaitBlit();
+        bwait();
         CUSTOM->bltcon0 = SRCA | SRCB | SRCC | DEST | ((colour >> p) & 1 ? 0xba : 0x8a);
         CUSTOM->bltcon1 = 0;
         CUSTOM->bltafwm = 0xffff;
@@ -173,21 +269,112 @@ void blit_colour(UBYTE *const *dst, const UBYTE *mask, const Box *b, int colour,
         CUSTOM->bltdpt = (APTR)(dst[p] + off);
         CUSTOM->bltsize = (rows << 6) | words;
     }
+    DT1(D_BLIT);
 }
 
 void blit_clear(UBYTE *plane, const Box *b)
 {
     LONG off;
     UWORD words, rows;
+    DT0;
     if (b->x1 <= b->x0)
         return;
     rect(b, &off, &words, &rows);
-    WaitBlit();
+    bwait();
     CUSTOM->bltcon0 = DEST;
     CUSTOM->bltcon1 = 0;
     CUSTOM->bltdmod = ECS_BPR - words * 2;
     CUSTOM->bltdpt = (APTR)(plane + off);
     CUSTOM->bltsize = (rows << 6) | words;
+    DT1(D_BLIT);
+}
+
+/* a shadow: plane 5 set under a mask moved right and down by sx, sy px
+ * (not where anything stands above the water); out gets where */
+void blit_shadow(UBYTE *plane, const UBYTE *mask, const Box *b, int sx, int sy, Box *out)
+{
+    LONG off, doff;
+    UWORD words, rows, w0, dw0, width, alwm = 0;
+    DT0;
+    if (b->x1 <= b->x0)
+        return;
+    rect(b, &off, &words, &rows);
+    w0 = b->x0 >> 4;
+    dw0 = w0 + (sx >> 4);               /* then shifted on by sx & 15 */
+    if (dw0 >= ECS_BPR / 2 || b->y0 + sy >= POND_H) {
+        DT1(D_BLIT);
+        return;
+    }
+    /* one more word for what the shift carries out, unless off the edge */
+    width = words + 1;
+    if (dw0 + width > ECS_BPR / 2) {
+        width = ECS_BPR / 2 - dw0;
+        alwm = 0xffff;
+    }
+    if (b->y0 + sy + rows > POND_H)
+        rows = POND_H - (b->y0 + sy);
+    doff = MULS16(b->y0 + sy, ECS_BPR) + dw0 * 2;
+    bwait();
+    CUSTOM->bltcon0 = ((sx & 15) << 12) | SRCA | SRCB | SRCC | DEST | 0xba;
+    CUSTOM->bltcon1 = 0;
+    CUSTOM->bltafwm = 0xffff;
+    CUSTOM->bltalwm = alwm;
+    CUSTOM->bltamod = ECS_BPR - width * 2;
+    CUSTOM->bltbmod = CUSTOM->bltcmod = CUSTOM->bltdmod = ECS_BPR - width * 2;
+    CUSTOM->bltapt = (APTR)(mask + off);
+    CUSTOM->bltbpt = (APTR)(ecs_above + doff);
+    CUSTOM->bltcpt = (APTR)(plane + doff);
+    CUSTOM->bltdpt = (APTR)(plane + doff);
+    CUSTOM->bltsize = (rows << 6) | width;
+    box_add(out, b->x0 + sx, b->y0 + sy, b->x1 + sx + 1, b->y1 + sy);
+    DT1(D_BLIT);
+}
+
+/* keep = mask and not keep, over a box: what of a mask lies outside
+ * another (the body less its middle, for the rim) */
+void blit_andnot(UBYTE *keep, const UBYTE *mask, const Box *b)
+{
+    LONG off;
+    UWORD words, rows, mod;
+    DT0;
+    if (b->x1 <= b->x0)
+        return;
+    rect(b, &off, &words, &rows);
+    mod = ECS_BPR - words * 2;
+    bwait();
+    CUSTOM->bltcon0 = SRCA | SRCB | DEST | 0x30;
+    CUSTOM->bltcon1 = 0;
+    CUSTOM->bltafwm = 0xffff;
+    CUSTOM->bltalwm = 0xffff;
+    CUSTOM->bltamod = CUSTOM->bltbmod = CUSTOM->bltdmod = mod;
+    CUSTOM->bltapt = (APTR)(mask + off);
+    CUSTOM->bltbpt = (APTR)(keep + off);
+    CUSTOM->bltdpt = (APTR)(keep + off);
+    CUSTOM->bltsize = (rows << 6) | words;
+    DT1(D_BLIT);
+}
+
+/* keep = keep and mask, over a box (patterns kept inside the body) */
+void blit_and(UBYTE *keep, const UBYTE *mask, const Box *b)
+{
+    LONG off;
+    UWORD words, rows, mod;
+    DT0;
+    if (b->x1 <= b->x0)
+        return;
+    rect(b, &off, &words, &rows);
+    mod = ECS_BPR - words * 2;
+    bwait();
+    CUSTOM->bltcon0 = SRCA | SRCB | DEST | 0xc0;
+    CUSTOM->bltcon1 = 0;
+    CUSTOM->bltafwm = 0xffff;
+    CUSTOM->bltalwm = 0xffff;
+    CUSTOM->bltamod = CUSTOM->bltbmod = CUSTOM->bltdmod = mod;
+    CUSTOM->bltapt = (APTR)(mask + off);
+    CUSTOM->bltbpt = (APTR)(keep + off);
+    CUSTOM->bltdpt = (APTR)(keep + off);
+    CUSTOM->bltsize = (rows << 6) | words;
+    DT1(D_BLIT);
 }
 
 /* set a plane over a box outright (the help panel's half-brite) */
@@ -198,7 +385,7 @@ void blit_fill(UBYTE *plane, const Box *b)
     if (b->x1 <= b->x0)
         return;
     rect(b, &off, &words, &rows);
-    WaitBlit();
+    bwait();
     CUSTOM->bltcon0 = DEST | 0xff;
     CUSTOM->bltcon1 = 0;
     CUSTOM->bltdmod = ECS_BPR - words * 2;
@@ -217,7 +404,7 @@ void blit_restore(UBYTE *const *dst, const Box *b)
     rect(b, &off, &words, &rows);
     mod = ECS_BPR - words * 2;
     for (p = 0; p < ECS_DEPTH; p++) {
-        WaitBlit();
+        bwait();
         CUSTOM->bltcon0 = SRCA | DEST | 0xf0;
         CUSTOM->bltcon1 = 0;
         CUSTOM->bltafwm = 0xffff;
@@ -283,7 +470,9 @@ static void blob(KoiLook *k, UBYTE colour, int s0, int t0, int rs, int rt)
     for (i = 0; i < PATCH_PTS; i++) {
         UWORD a = (UWORD)(i * (65536 / PATCH_PTS));
         int wob = 210 + lrnd(90);
-        p->s[i] = (WORD)(s0 + ((((LONG)COS(a) * rs) >> 14) * wob >> 8));
+        int st = s0 + ((((LONG)COS(a) * rs) >> 14) * wob >> 8);
+        st = st < 0 ? 0 : st > 255 ? 255 : st;
+        p->s[i] = (WORD)((st * (ST_N - 1) + 127) / 255);        /* its station */
         p->t[i] = (WORD)(t0 + ((((LONG)SIN(a) * rt) >> 14) * wob >> 8));
     }
 }
@@ -347,27 +536,32 @@ void ecs_looks(ULONG seed)
     }
 }
 
-/* body space (s 0..255 nose to tail, t +-128 flank to flank) to screen */
-static Pt map_st(const KoiPose *p, int s, int t)
+/* Body space: s along the body, t across it (+-128 flank to flank). The
+ * ribs, and the points halfway between them, are its stations, nose to
+ * tail; a pattern's corners are kept as stations. */
+static Pt stl[ST_N], str[ST_N];
+
+static void stations(const KoiPose *p)
 {
-    int f, i, fr;
-    Pt l, r, q;
-    if (s < 0) s = 0;
-    if (s > 255) s = 255;
-    f = s * (NJ - 1);
-    i = f >> 8;
-    fr = f & 255;
-    if (i >= NJ - 1) {
-        i = NJ - 2;
-        fr = 255;
+    int i;
+    for (i = 0; i < NJ; i++) {
+        stl[2 * i] = p->l[i];
+        str[2 * i] = p->r[i];
     }
-    l.x = p->l[i].x + (WORD)(((WORD)(p->l[i + 1].x - p->l[i].x) * (LONG)fr) >> 8);
-    l.y = p->l[i].y + (WORD)(((WORD)(p->l[i + 1].y - p->l[i].y) * (LONG)fr) >> 8);
-    r.x = p->r[i].x + (WORD)(((WORD)(p->r[i + 1].x - p->r[i].x) * (LONG)fr) >> 8);
-    r.y = p->r[i].y + (WORD)(((WORD)(p->r[i + 1].y - p->r[i].y) * (LONG)fr) >> 8);
+    for (i = 0; i + 1 < NJ; i++) {
+        stl[2 * i + 1].x = (p->l[i].x + p->l[i + 1].x) >> 1;
+        stl[2 * i + 1].y = (p->l[i].y + p->l[i + 1].y) >> 1;
+        str[2 * i + 1].x = (p->r[i].x + p->r[i + 1].x) >> 1;
+        str[2 * i + 1].y = (p->r[i].y + p->r[i + 1].y) >> 1;
+    }
+}
+
+static Pt at_st(int k, int t)           /* station k, t +-128 */
+{
+    Pt q;
     t += 128;
-    q.x = r.x + (WORD)(((WORD)(l.x - r.x) * (LONG)t) >> 8);
-    q.y = r.y + (WORD)(((WORD)(l.y - r.y) * (LONG)t) >> 8);
+    q.x = str[k].x + (WORD)(MULS16(stl[k].x - str[k].x, t) >> 8);
+    q.y = str[k].y + (WORD)(MULS16(stl[k].y - str[k].y, t) >> 8);
     return q;
 }
 
@@ -388,11 +582,7 @@ static int outline(const KoiPose *p, Pt *v)
 
 /* ------------------------------------------------------------ a frame */
 
-void ecs_shadow(UBYTE *const *dst, const KoiPose *p, Box *dirty)
-{
-    Pt v[NJ * 2 + TAIL_K + 3];
-    fill_poly(dst[5], v, outline(p, v), p->shx, p->shy, F_NOTABOVE, 0, ecs_above, dirty);
-}
+/* the painter holds the blitter while it calls these */
 
 void ecs_koi(UBYTE *const *dst, const KoiPose *p, Box *dirty)
 {
@@ -401,63 +591,61 @@ void ecs_koi(UBYTE *const *dst, const KoiPose *p, Box *dirty)
     Pt v[POLY_MAX];
     Box bb = { 0, 0, 0, 0 }, lb = { 0, 0, 0, 0 };
     int i, n, c;
-    int inner = p->depth >= 2 ? 100 : 158;      /* rim width: deeper, wider */
 
-    /* fins first, stippled: the body covers their roots */
+    /* the body's mask first: its shadow on the floor is the same shape */
+    poly_edges(body, v, outline(p, v), 0, 0, &bb);
+    poly_fill(body, &bb);
+    blit_shadow(dst[5], body, &bb, (p->shx + 8) >> 4, (p->shy + 8) >> 4, dirty);
+
+    /* the pectoral fins, stippled, then the body over their roots (its
+     * outline takes in the tail, solid); a fin's middle root lies
+     * between the others */
     for (i = 0; i < 2; i++) {
         n = 0;
         for (c = 0; c < FIN_K; c++)
             v[n++] = p->fin[i].tip[c];
-        for (c = FIN_K - 1; c >= 0; c--)
-            v[n++] = p->fin[i].base[c];
-        fill_poly(layer, v, n, 0, 0, F_OR, 1, 0, &lb);
+        v[n++] = p->fin[i].base[FIN_K - 1];
+        v[n++] = p->fin[i].base[0];
+        poly_edges(layer, v, n, 0, 0, &lb);
     }
-    n = 0;
-    for (c = 0; c < TAIL_K; c++)
-        v[n++] = p->ttip[c];
-    for (c = TAIL_K - 1; c >= 0; c--)
-        v[n++] = p->tbase[c];
-    fill_poly(layer, v, n, 0, 0, F_OR, 1, 0, &lb);
+    poly_fill(layer, &lb);
+    poly_stipple(layer, &lb);
     blit_colour(dst, layer, &lb, k->fin, 0, 5);
     blit_clear(layer, &lb);
-
-    n = outline(p, v);
-    WaitBlit();
-    fill_poly(body, v, n, 0, 0, F_OR, 0, 0, &bb);
     blit_colour(dst, body, &bb, k->base, 0, 5);
 
-    /* patterns, a colour at a time, kept inside the body */
+    /* patterns, kept inside the body, a patch at a time (overlapping
+     * ones would cancel in a shared fill) */
+    stations(p);
     for (c = 0; c < k->npatch; c++) {
         const Patch *pa = &k->patch[c];
         Box pb = { 0, 0, 0, 0 };
         for (i = 0; i < PATCH_PTS; i++)
-            v[i] = map_st(p, pa->s[i], pa->t[i]);
-        WaitBlit();
-        fill_poly(layer, v, PATCH_PTS, 0, 0, F_CLIP, 0, body, &pb);
+            v[i] = at_st(pa->s[i], pa->t[i]);
+        poly_edges(layer, v, PATCH_PTS, 0, 0, &pb);
+        poly_fill(layer, &pb);
+        blit_and(layer, body, &pb);
         blit_colour(dst, layer, &pb, pa->colour, 0, 5);
         blit_clear(layer, &pb);
     }
 
-    /* the half-brite rim along the flanks, or all of a deep koi */
+    /* the half-brite rim along the flanks (the body less a narrower one),
+     * or all of a deep koi */
     if (p->depth >= 3) {
         blit_colour(dst, body, &bb, C_HALF, 5, 5);
     } else {
+        int tin = p->depth >= 2 ? 50 : 79;      /* deeper, a wider rim */
         Box ib = { 0, 0, 0, 0 };
-        int y, w;
-        static const UBYTE ss[9] = { 0, 32, 64, 96, 128, 160, 192, 224, 255 };
-        int tin = inner / 2;
         n = 0;
-        for (i = 0; i < 9; i++)
-            v[n++] = map_st(p, ss[i], tin);
-        for (i = 8; i >= 0; i--)
-            v[n++] = map_st(p, ss[i], -tin);
-        WaitBlit();
-        fill_poly(layer, v, n, 0, 0, F_OR, 0, 0, &ib);
-        for (y = bb.y0; y < bb.y1; y++) {
-            UWORD *lr = (UWORD *)(layer + y * ECS_BPR), *br = (UWORD *)(body + y * ECS_BPR);
-            for (w = bb.x0 >> 4; w < (bb.x1 + 15) >> 4; w++)
-                lr[w] = br[w] & ~lr[w];
-        }
+        for (i = 0; i < ST_N; i += 4)
+            v[n++] = at_st(i, tin);
+        v[n++] = at_st(ST_N - 1, tin);
+        v[n++] = at_st(ST_N - 1, -tin);
+        for (i = (ST_N - 1) / 4 * 4; i >= 0; i -= 4)
+            v[n++] = at_st(i, -tin);
+        poly_edges(layer, v, n, 0, 0, &ib);
+        poly_fill(layer, &ib);
+        blit_andnot(layer, body, &bb);
         blit_colour(dst, layer, &bb, C_HALF, 5, 5);
         blit_clear(layer, &bb);
     }
@@ -477,7 +665,7 @@ void ecs_ripple(UBYTE *const *dst, const Ripple *r, Box *dirty)
     if (rad < 1)
         return;
     while (x >= y) {
-        if (n++ % step == 0) {
+        if ((n++ & (step - 1)) == 0) {
             plot_ecs(dst, cx + x, cy + y, C_RIPPLE, 1);
             plot_ecs(dst, cx - x, cy + y, C_RIPPLE, 1);
             plot_ecs(dst, cx + x, cy - y, C_RIPPLE, 1);
@@ -535,8 +723,8 @@ void ecs_dragon_shadow(UBYTE *const *dst, const Dragonfly *d, Box *dirty)
     int cx = d->x + 8 + d->h * 9 / 16, cy = d->y + 8 + d->h * 12 / 16, k;
     WORD c = COS(a) >> 6, s = SIN(a) >> 6;      /* 1/256 */
     for (k = -5; k <= 4; k++)
-        plot_half(dst, cx + ((k * c) >> 8), cy + ((k * s) >> 8));
+        plot_half(dst, cx + (MULS16(k, c) >> 8), cy + (MULS16(k, s) >> 8));
     for (k = -5; k <= 5; k++)
-        plot_half(dst, cx + ((k * -s) >> 8) + (c >> 7), cy + ((k * c) >> 8) + (s >> 7));
+        plot_half(dst, cx + (MULS16(k, -s) >> 8) + (c >> 7), cy + (MULS16(k, c) >> 8) + (s >> 7));
     box_add(dirty, cx - 7, cy - 7, cx + 8, cy + 8);
 }

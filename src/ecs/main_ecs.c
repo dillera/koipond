@@ -3,14 +3,15 @@
  * A lores Extra Half-Brite screen, 64 colours, with a copper list that
  * reloads 14 palette entries every 8 rows (sliced EHB) so the garden
  * gets far more colours than the chipset shows at once. The koi are
- * drawn by the CPU and the blitter together (draw_ecs.c). The same five
- * tasks as the AGA version share the work:
- *   main      screen, window, input        koi.sim    50 Hz simulation
+ * drawn by the blitter (draw_ecs.c). The same five tasks as the AGA
+ * version share the work:
+ *   main      screen, window, input        koi.sim    12.5 Hz simulation
  *   koi.paint draws, flips the bitmaps     koi.light  shimmer, sprites
  *   koi.sound Paula
  * Keys as on AGA: click feeds, 0-9 koi, S sound, I credits, H help, Esc. */
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <exec/exec.h>
 #include <exec/semaphores.h>
 #include <intuition/intuition.h>
@@ -20,6 +21,7 @@
 #include <graphics/sprite.h>
 #include <graphics/text.h>
 #include <hardware/custom.h>
+#include <hardware/intbits.h>
 #include <dos/dos.h>
 #include <proto/exec.h>
 #include <proto/intuition.h>
@@ -58,7 +60,39 @@ static struct Task *mainTask;
 static struct Task *volatile simTask, *volatile paintTask, *volatile lightTask, *volatile soundTask;
 static BYTE sigSim = -1, sigPaint = -1, sigLight = -1, sigSound = -1;
 static volatile ULONG frames, simTicks;
-static BOOL stats;
+static BOOL stats, prof;
+static ULONG statsFor;                  /* STATS n: quit after n seconds */
+
+/* a clock for STATS and PROF: frames since start, and the beam's line */
+static volatile ULONG vbl;
+static LONG vbl_server(void)
+{
+    vbl++;
+    return 0;                   /* Z set: let the other servers run */
+}
+static struct Interrupt vbi = { { 0, 0, NT_INTERRUPT, 0, (char *)"koi.vbl" }, 0, (void (*)())vbl_server };
+
+ULONG lines_now(void)           /* PAL lines since start */
+{
+    ULONG v, l;
+    do {
+        v = vbl;
+        l = ((*(volatile UWORD *)0xdff004 & 1) << 8) | (*(volatile UWORD *)0xdff006 >> 8);
+    } while (v != vbl);
+    return v * 313 + l;
+}
+
+/* PROF: time spent in each stage, in lines */
+enum { P_SIM, P_SNAP, P_RESTORE, P_SHADOW, P_KOI, P_FLOAT, P_RIPPLE, P_TEXT, P_FLIP, P_N };
+static ULONG ptime[P_N], pmark;
+static void mark(int k)
+{
+    if (prof) {
+        ULONG t = lines_now();
+        ptime[k] += t - pmark;
+        pmark = t;
+    }
+}
 
 /* what the painter overlays, set from the input loop */
 static volatile BOOL showInfo, showHelp;
@@ -78,10 +112,19 @@ static void task_done(BYTE sig)
     Signal(mainTask, 1UL << sig);
 }
 
+/* a step every SIM_DT frames, by the frame count, so the pond keeps
+ * time with the clock; one that ran long is made up at the next frame,
+ * which always leaves the painter the rest of a frame */
 static void sim_task(void)
 {
+    ULONG due = vbl;
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
-        WaitTOF();
+        do
+            WaitTOF();
+        while ((LONG)(vbl - due) < 0);
+        due += SIM_DT;
+        if ((LONG)(vbl - due) > SIM_DT)
+            due = vbl;          /* well behind: let it go */
         sim_step();
         simTicks++;
         if (latest < 0) {
@@ -136,20 +179,28 @@ static void paint(const World *w, int b)
     for (i = 0; i < nrects[b]; i++)
         blit_restore(dst, &rects[b][i]);
     nrects[b] = 0;
-    WaitBlit();
+    mark(P_RESTORE);
 
-    for (i = 0; i < w->nkoi; i++) {
+    for (i = 0; i < w->nkoi; i++)
         kb[i].x0 = kb[i].x1 = 0;
-        ecs_shadow(dst, &w->koi[i], &kb[i]);
-    }
+    WaitBlit();
     for (i = 0; i < DRAGONS; i++) {
         r.x0 = r.x1 = 0;
         ecs_dragon_shadow(dst, &w->df[i], &r);
         add_rect(b, &r);
     }
+    mark(P_SHADOW);
+    /* deepest first, each with its shadow: one swimming over another
+     * shades it */
     for (i = 0; i < w->nkoi; i++)
         ecs_koi(dst, &w->koi[w->order[i]], &kb[w->order[i]]);
-    WaitBlit();
+    {
+        ULONG t = prof ? lines_now() : 0;
+        WaitBlit();
+        if (prof)
+            dtime[D_DRAIN] += lines_now() - t;
+    }
+    mark(P_KOI);
     for (i = 0; i < w->nkoi; i++)
         add_rect(b, &kb[i]);
     for (i = 0; i < w->nflt; i++) {
@@ -157,6 +208,7 @@ static void paint(const World *w, int b)
         ecs_floater(dst, &w->flt[i], &r);
         add_rect(b, &r);
     }
+    mark(P_FLOAT);
     for (i = 0; i < w->nrip; i++) {
         r.x0 = r.x1 = 0;
         ecs_ripple(dst, &w->rip[i], &r);
@@ -172,6 +224,7 @@ static void paint(const World *w, int b)
     }
     WaitBlit();
     DisownBlitter();
+    mark(P_RIPPLE);
 
     if (topaz && (showInfo || showHelp || note)) {
         InitRastPort(&rp);
@@ -188,6 +241,59 @@ static void paint(const World *w, int b)
                 text_at(&rp, b, 76, y, helpLines[i]);
         }
     }
+    mark(P_TEXT);
+}
+
+/* Flipping by ScrollVPort makes Kickstart 1.3 rebuild the copper list,
+ * slices and all: a good part of a frame. Instead, find the list's moves
+ * to the bitplane pointers and point them at the other bitmap; look again
+ * whenever the display has been rebuilt (it is built from RasInfo, which
+ * always names the bitmap on show). */
+static UWORD *bplmove[ECS_DEPTH][2];    /* the high and low halves' moves */
+static struct cprlist *bplscanned;
+static int onshow;
+
+static BOOL find_plane_moves(void)
+{
+    struct cprlist *cl = GfxBase->ActiView ? GfxBase->ActiView->LOFCprList : NULL;
+    UWORD *p;
+    LONG i;
+    int n = 0;
+    bplscanned = cl;
+    memset(bplmove, 0, sizeof bplmove);
+    if (!cl)
+        return FALSE;
+    for (p = cl->start, i = 0; i < cl->MaxCount; i++, p += 2) {
+        if (p[0] & 1) {
+            if (p[0] == 0xffff && p[1] == 0xfffe)
+                break;
+            continue;
+        }
+        if (p[0] >= 0xe0 && p[0] < 0xe0 + 4 * ECS_DEPTH && !bplmove[(p[0] - 0xe0) >> 2][(p[0] >> 1) & 1]) {
+            bplmove[(p[0] - 0xe0) >> 2][(p[0] >> 1) & 1] = p;
+            n++;
+        }
+    }
+    return n == 2 * ECS_DEPTH;
+}
+
+static BOOL poke_planes(int b)
+{
+    int p;
+    if (!GfxBase->ActiView)
+        return FALSE;
+    if (GfxBase->ActiView->LOFCprList != bplscanned && !find_plane_moves())
+        return FALSE;
+    for (p = 0; p < ECS_DEPTH; p++)
+        if (!bplmove[p][0] || bplmove[p][0][0] != 0xe0 + 4 * p || bplmove[p][1][0] != 0xe2 + 4 * p)
+            return FALSE;
+    for (p = 0; p < ECS_DEPTH; p++) {
+        ULONG v = ((ULONG)bplmove[p][0][1] << 16 | bplmove[p][1][1]) -
+                  (ULONG)planes[onshow][p] + (ULONG)planes[b][p];
+        bplmove[p][0][1] = (UWORD)(v >> 16);
+        bplmove[p][1][1] = (UWORD)v;
+    }
+    return TRUE;
 }
 
 static void paint_task(void)
@@ -207,7 +313,9 @@ static void paint_task(void)
         /* show it, and wait for the frame so the old one is free to draw */
         ObtainSemaphore(&displayLock);
         scr->ViewPort.RasInfo->BitMap = &bm[back];
-        ScrollVPort(&scr->ViewPort);
+        if (IntuitionBase->FirstScreen != scr || !poke_planes(back))
+            ScrollVPort(&scr->ViewPort);
+        onshow = back;
         ReleaseSemaphore(&displayLock);
         WaitTOF();
         back ^= 1;
@@ -227,7 +335,6 @@ static BOOL sprites;
 static BOOL make_sprites(void)
 {
     int d, a, f, p, y, n = 0;
-    dragon_images();
     spool = (UWORD *)AllocMem(DRAGONS * DF_ANGLES * DF_FRAMES * 2 * SWORDS * 2, MEMF_CHIP | MEMF_CLEAR);
     if (!spool)
         return FALSE;
@@ -301,9 +408,9 @@ static void find_colour_moves(void)
 
 static UWORD mixc(UWORD a, UWORD b, int t)     /* 12-bit colours, t 0..16 */
 {
-    int r = ((a >> 8) & 15) + ((((b >> 8) & 15) - ((a >> 8) & 15)) * t >> 4);
-    int g = ((a >> 4) & 15) + ((((b >> 4) & 15) - ((a >> 4) & 15)) * t >> 4);
-    int bl = (a & 15) + (((b & 15) - (a & 15)) * t >> 4);
+    int r = ((a >> 8) & 15) + (MULS16(((b >> 8) & 15) - ((a >> 8) & 15), t) >> 4);
+    int g = ((a >> 4) & 15) + (MULS16(((b >> 4) & 15) - ((a >> 4) & 15), t) >> 4);
+    int bl = (a & 15) + (MULS16((b & 15) - (a & 15), t) >> 4);
     return (UWORD)(r << 8 | g << 4 | bl);
 }
 
@@ -312,7 +419,11 @@ static void light_task(void)
     ULONG t = 0, rs = 99;
     UBYTE glint[2] = { 0, 0 };
     UWORD col[32];
+    Dragonfly to[DRAGONS], shown[DRAGONS];
+    WORD fromx[DRAGONS], fromy[DRAGONS], since[DRAGONS];
     int k, d;
+    memset(to, 0xff, sizeof to);
+    memset(shown, 0xff, sizeof shown);
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
         WaitTOF();
         t++;
@@ -342,10 +453,26 @@ static void light_task(void)
         if (sprites)
             for (d = 0; d < DRAGONS; d++) {
                 Dragonfly df = *(Dragonfly *)&dragon[d];
-                for (k = 0; k < 2; k++) {
-                    ChangeSprite(&scr->ViewPort, &ss[d][k], (APTR)sdata[d][df.angle][df.frame][k]);
-                    MoveSprite(&scr->ViewPort, &ss[d][k], df.x, df.y - yofs);
+                /* the simulation moves them every SIM_DT frames: glide from
+                 * where they were shown to where the step put them */
+                if (df.x != to[d].x || df.y != to[d].y || df.angle != to[d].angle ||
+                    df.frame != to[d].frame) {
+                    fromx[d] = shown[d].x == -1 ? df.x : shown[d].x;
+                    fromy[d] = shown[d].y == -1 ? df.y : shown[d].y;
+                    to[d] = df;
+                    since[d] = 0;
                 }
+                if (since[d] < SIM_DT)
+                    since[d]++;
+                df.x = fromx[d] + DIVS16(MULS16(to[d].x - fromx[d], since[d]), SIM_DT);
+                df.y = fromy[d] + DIVS16(MULS16(to[d].y - fromy[d], since[d]), SIM_DT);
+                for (k = 0; k < 2; k++) {
+                    if (df.angle != shown[d].angle || df.frame != shown[d].frame)
+                        ChangeSprite(&scr->ViewPort, &ss[d][k], (APTR)sdata[d][df.angle][df.frame][k]);
+                    if (df.x != shown[d].x || df.y != shown[d].y)
+                        MoveSprite(&scr->ViewPort, &ss[d][k], df.x, df.y - yofs);
+                }
+                shown[d] = df;
             }
         ReleaseSemaphore(&displayLock);
     }
@@ -504,6 +631,8 @@ static void run(void)
                 pointer = 25;
                 break;
             case INTUITICKS:
+                if (statsFor && vbl >= statsFor)
+                    done = TRUE;
                 if (pointer && --pointer == 0 && blank)
                     SetPointer(win, blank, 1, 16, 0, 0);
                 if (noteTicks && --noteTicks == 0)
@@ -512,6 +641,52 @@ static void run(void)
             }
             ReplyMsg((struct Message *)m);
         }
+    }
+}
+
+/* PROF: the simulation and the painter in turn, flat out, timed stage by
+ * stage, for a few koi counts */
+static void profile(void)
+{
+    static const char *names[P_N] = {
+        "sim step", "snapshot", "restore", "shadows", "koi", "floaters", "ripples", "text", "flip"
+    };
+    static const int counts[3] = { 3, 6, 9 };
+    static const char *dnames[D_N] = { "edges", "fill", "blits", "drain" };
+    int c, f, k, back = 1;
+    for (c = 0; c < 3; c++) {
+        ULONG t0, total;
+        sim_init(1234);
+        ecs_looks(1234);
+        sim_set_count(counts[c]);
+        for (f = 0; f < 50; f++)
+            sim_step();
+        memset(ptime, 0, sizeof ptime);
+        memset(dtime, 0, sizeof dtime);
+        dprof = TRUE;
+        t0 = lines_now();
+        for (f = 0; f < 40; f++) {
+            pmark = lines_now();
+            sim_step();
+            mark(P_SIM);
+            sim_snapshot(&worlds[0]);
+            mark(P_SNAP);
+            paint(&worlds[0], back);
+            scr->ViewPort.RasInfo->BitMap = &bm[back];
+            if (!poke_planes(back))
+                ScrollVPort(&scr->ViewPort);
+            onshow = back;
+            mark(P_FLIP);
+            back ^= 1;
+        }
+        total = lines_now() - t0;
+        /* 40 frames of lines of 64 us: lines * 64 / 40 us a frame */
+        printf("%d koi: %lu us a frame\n", counts[c], (unsigned long)(total * 64 / 40));
+        for (k = 0; k < P_N; k++)
+            printf("  %-9s %7lu us\n", names[k], (unsigned long)(ptime[k] * 64 / 40));
+        for (k = 0; k < D_N; k++)
+            printf("    %-7s %7lu us\n", dnames[k], (unsigned long)(dtime[k] * 64 / 40));
+        fflush(stdout);
     }
 }
 
@@ -526,6 +701,9 @@ int main(int argc, char **argv)
     ULONG waitfor = 0;
 
     stats = argc > 1 && (argv[1][0] | 0x20) == 's';
+    prof = argc > 1 && (argv[1][0] | 0x20) == 'p';
+    if (stats && argc > 2)
+        statsFor = (ULONG)atoi(argv[2]) * 50;
     /* AUTO (the boot disk's Startup-Sequence): on Kickstart 3 with AGA
      * (Lisa's ID is $F8) hand over to the AGA version beside us */
     if (argc > 1 && (argv[1][0] | 0x20) == 'a' &&
@@ -541,18 +719,16 @@ int main(int argc, char **argv)
     worlds = (World *)AllocMem(3 * sizeof(World), MEMF_CLEAR);
     ecs_scratch[0] = (UBYTE *)AllocMem(ECS_PLANE, MEMF_CHIP | MEMF_CLEAR);
     ecs_scratch[1] = (UBYTE *)AllocMem(ECS_PLANE, MEMF_CHIP | MEMF_CLEAR);
-    /* the blitter reads the garden and the above-water mask: chip copies */
-    ecs_bg = (UBYTE *)AllocMem(ECS_DEPTH * ECS_PLANE, MEMF_CHIP);
-    ecs_above = (UBYTE *)AllocMem(ECS_PLANE, MEMF_CHIP);
-    if (ecs_bg && ecs_above) {
-        CopyMem((APTR)ecs_bg_data, ecs_bg, ECS_DEPTH * ECS_PLANE);
-        CopyMem((APTR)ecs_above_data, ecs_above, ECS_PLANE);
+    /* the blitter reads the garden: the loader must have put it in chip */
+    if (!(TypeOfMem(ecs_bg) & MEMF_CHIP)) {
+        printf("Koi Pond: the garden didn't load into chip RAM.\n");
+        goto out;
     }
     sigSim = AllocSignal(-1);
     sigPaint = AllocSignal(-1);
     sigLight = AllocSignal(-1);
     sigSound = AllocSignal(-1);
-    if (!worlds || !ecs_scratch[0] || !ecs_scratch[1] || !ecs_bg || !ecs_above || sigSim < 0 || sigPaint < 0 ||
+    if (!worlds || !ecs_scratch[0] || !ecs_scratch[1] || sigSim < 0 || sigPaint < 0 ||
         sigLight < 0 || sigSound < 0) {
         printf("Koi Pond: not enough memory.\n");
         goto out;
@@ -573,15 +749,20 @@ int main(int argc, char **argv)
         goto out;
     }
     sprites = make_sprites();
+    AddIntServer(INTB_VERTB, &vbi);
 
     lightTask = spawn("koi.light", 5, light_task, 4096);
-    paintTask = spawn("koi.paint", -1, paint_task, 8192);
-    /* on a 68000 the simulation can take most of a frame: below the input
-     * loop, sharing time with the painter, so keys and clicks always win */
+    if (prof) {
+        ScreenToFront(scr);
+        profile();
+        goto stop;
+    }
+    /* below the input loop, so keys and clicks always win; the
+     * simulation above the painter, so the pond keeps time and the
+     * painter draws as often as what's left allows */
+    paintTask = spawn("koi.paint", -2, paint_task, 8192);
     simTask = spawn("koi.sim", -1, sim_task, 8192);
-    /* the sound task makes its samples first; on a 68000 that is slow
-     * work, so it only gets time nobody else wants */
-    soundTask = spawn("koi.sound", -5, sound_entry, 4096);
+    soundTask = spawn("koi.sound", 3, sound_entry, 4096);
     if (!lightTask || !paintTask || !simTask)
         goto stop;
     ScreenToFront(scr);
@@ -597,20 +778,20 @@ stop:
     if (soundTask) { waitfor |= 1UL << sigSound; Signal((struct Task *)soundTask, SIGBREAKF_CTRL_C); }
     while (waitfor)
         waitfor &= ~Wait(waitfor);
+    if (stats && vbl)
+        printf("%lu frames and %lu steps in %lu s: %lu.%lu fps, %lu.%lu steps a second\n",
+               (unsigned long)frames, (unsigned long)simTicks, (unsigned long)(vbl / 50),
+               (unsigned long)(frames * 50 / vbl), (unsigned long)(frames * 500 / vbl % 10),
+               (unsigned long)(simTicks * 50 / vbl), (unsigned long)(simTicks * 500 / vbl % 10));
+    RemIntServer(INTB_VERTB, &vbi);
 
 out:
     free_sprites();
     close_display();
-    if (stats && simTicks && frames)
-        printf("%lu frames in %lu ticks: %lu.%lu fps\n", (unsigned long)frames,
-               (unsigned long)simTicks, (unsigned long)(frames * 50 / simTicks),
-               (unsigned long)(frames * 500 / simTicks % 10));
     if (sigSound >= 0) FreeSignal(sigSound);
     if (sigLight >= 0) FreeSignal(sigLight);
     if (sigPaint >= 0) FreeSignal(sigPaint);
     if (sigSim >= 0) FreeSignal(sigSim);
-    if (ecs_above) FreeMem(ecs_above, ECS_PLANE);
-    if (ecs_bg) FreeMem(ecs_bg, ECS_DEPTH * ECS_PLANE);
     if (ecs_scratch[1]) FreeMem(ecs_scratch[1], ECS_PLANE);
     if (ecs_scratch[0]) FreeMem(ecs_scratch[0], ECS_PLANE);
     if (worlds) FreeMem(worlds, 3 * sizeof(World));

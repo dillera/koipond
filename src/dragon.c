@@ -10,8 +10,11 @@
 
 /* DF_FRAMES wing frames: spread, swept, blurred */
 
-/* sprite images: [angle][frame][body/wings][row] = plane 0, plane 1 */
+/* sprite images: [angle][frame][body/wings][row] = plane 0, plane 1. The
+ * ECS build has them made beforehand (host/mkecsdata.c). */
+#ifndef KOI_ECS
 UWORD df_img[DF_ANGLES][DF_FRAMES][2][16][2];
+#endif
 volatile Dragonfly dragon[DRAGONS];
 
 typedef struct {
@@ -74,12 +77,13 @@ void dragon_step(ULONG tick)
         switch (f->mode) {
         case DART: {
             /* fast and straight, braking hard at the end */
-            LONG d = isqrt((ULONG)((dx >> 4) * (dx >> 4) + (dy >> 4) * (dy >> 4))) << 4;
-            LONG sp = d > (24L << 8) ? 3L << 8 : d / 8 + 40;
+            WORD dx4 = (WORD)(dx >> 4), dy4 = (WORD)(dy >> 4);
+            LONG d = isqrt((ULONG)((LONG)dx4 * dx4 + (LONG)dy4 * dy4)) << 4;
+            WORD sp = d > (24L << 8) ? 3 << 8 : (WORD)(d >> 3) + 40;
             if (d > 64) {
-                f->vx = dx * sp / d;
-                f->vy = dy * sp / d;
                 f->heading = iatan2(dy, dx);
+                f->vx = ((LONG)COS(f->heading) * sp) >> 14;
+                f->vy = ((LONG)SIN(f->heading) * sp) >> 14;
             } else {
                 f->vx = f->vy = 0;
                 if (f->wait == -1) {
@@ -92,27 +96,27 @@ void dragon_step(ULONG tick)
                     f->mode = HOVER;
                 }
             }
-            f->h += (f->th - f->h) / 12;
+            f->h += DIVS16((f->th - f->h) * SIM_DT, 12);
             break;
         }
         case HOVER:
             /* hold still, with the small sideways slips of a hovering fly */
-            f->vx = (LONG)SIN((UWORD)(tick * 1500 + i * 9000)) >> 7;
-            f->vy = (LONG)SIN((UWORD)(tick * 1100 + i * 4000)) >> 7;
-            if (--f->wait <= 0)
+            f->vx = (LONG)SIN((UWORD)((UWORD)tick * (1500 * SIM_DT) + i * 9000)) >> 7;
+            f->vy = (LONG)SIN((UWORD)((UWORD)tick * (1100 * SIM_DT) + i * 4000)) >> 7;
+            if ((f->wait -= SIM_DT) <= 0)
                 pick(f, i);
             break;
         case PERCH:
             f->vx = f->vy = 0;
-            f->h += (f->th - f->h) / 6;
-            if (--f->wait <= 0)
+            f->h += DIVS16((f->th - f->h) * SIM_DT, 6);
+            if ((f->wait -= SIM_DT) <= 0)
                 pick(f, i);
             break;
         case DIP:
             /* drop to touch the water, then away */
             f->vx = f->vy = 0;
             if (f->h > 128) {
-                f->h -= 96;
+                f->h -= 96 * SIM_DT;
             } else {
                 dragon_dipped(f->x, f->y);
                 sound_event(SND_PLOP, (int)(f->x >> 8));
@@ -124,8 +128,8 @@ void dragon_step(ULONG tick)
             }
             break;
         }
-        f->x += f->vx;
-        f->y += f->vy;
+        f->x += f->vx * SIM_DT;
+        f->y += f->vy * SIM_DT;
         {
             volatile Dragonfly *d = &dragon[i];
             /* the sprite rises off its shadow with height */
@@ -139,6 +143,7 @@ void dragon_step(ULONG tick)
 }
 
 /* ------------------------------------------------------------ images */
+#ifndef KOI_ECS
 
 /* colour (0..3) of one pixel of the dragonfly, body or wings, in its
  * own frame: u forward along the body, v across, both in 1/16 px */
@@ -200,3 +205,4 @@ void dragon_images(void)
                 }
     }
 }
+#endif

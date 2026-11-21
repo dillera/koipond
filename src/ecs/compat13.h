@@ -6,7 +6,7 @@
 #include <proto/exec.h>
 #include <clib/alib_protos.h>
 
-static APTR AllocVec13(ULONG size, ULONG flags)
+static inline APTR AllocVec13(ULONG size, ULONG flags)
 {
     ULONG *m = (ULONG *)AllocMem(size + 4, flags);
     if (!m)
@@ -15,7 +15,7 @@ static APTR AllocVec13(ULONG size, ULONG flags)
     return m + 1;
 }
 
-static void FreeVec13(APTR p)
+static inline void FreeVec13(APTR p)
 {
     if (p)
         FreeMem((ULONG *)p - 1, ((ULONG *)p)[-1]);

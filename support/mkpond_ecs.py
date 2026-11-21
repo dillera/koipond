@@ -132,8 +132,9 @@ def run(g, args):
         _carray("ecs_palette[32]", "UWORD", [rgb12(c) for c in slices[0]]),
         _carray("ecs_slices[ECS_SLICES][ECS_FREE]", "UWORD",
                 [[rgb12(slices[s, i]) for i in FREE] for s in range(nslices)]),
-        _carray("ecs_bg_data[6 * POND_W / 8 * POND_H]", "UBYTE", planes),
-        _carray("ecs_above_data[POND_W / 8 * POND_H]", "UBYTE", above_bits),
+        # the blitter reads these: chip RAM (support/chiphunk.py)
+        _carray("ecs_bg[6 * POND_W / 8 * POND_H]", "UBYTE __chip", planes, const=False),
+        _carray("ecs_above[POND_W / 8 * POND_H]", "UBYTE __chip", above_bits, const=False),
         _carray("ecs_caustic[2]", "UWORD", [rgb12(q(caustic_base)), rgb12(lit)]),
         f"const UWORD ecs_glint = {rgb12(q(glint_base))};\n",
         _carray("pigment_ramp[PIGMENTS][SHADES]", "UBYTE", [[i] * 5 for i in PIG_INDEX]),

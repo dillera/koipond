@@ -22,9 +22,9 @@ enum {
 
 extern const UWORD ecs_palette[32];
 extern const UWORD ecs_slices[ECS_SLICES][ECS_FREE];
-extern const UBYTE ecs_bg_data[ECS_DEPTH * ECS_PLANE];
-extern const UBYTE ecs_above_data[ECS_PLANE];
-extern UBYTE *ecs_bg, *ecs_above;       /* chip copies, for the blitter */
+/* loaded into chip RAM for the blitter (support/chiphunk.py) */
+extern UBYTE ecs_bg[ECS_DEPTH * ECS_PLANE];
+extern UBYTE ecs_above[ECS_PLANE];
 extern const UWORD ecs_caustic[2];
 extern const UWORD ecs_glint;
 

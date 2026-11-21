@@ -58,6 +58,27 @@ static ULONG srand32(void)
     return rs;
 }
 
+#ifdef KOI_ECS
+/* made on the build machine (host/mkecsdata.c), loaded into chip RAM */
+extern const LONG snd_len[S_N], snd_off[S_N];
+extern BYTE snd_data[];
+
+static BOOL make_samples(void)
+{
+    int i;
+    if (!(TypeOfMem(snd_data) & MEMF_CHIP))
+        return FALSE;
+    for (i = 0; i < S_N; i++) {
+        smp[i] = snd_data + snd_off[i];
+        slen[i] = snd_len[i];
+    }
+    return TRUE;
+}
+
+static void free_samples(void)
+{
+}
+#else
 static BOOL make_samples(void)
 {
     static const LONG ms[S_N] = { 90, 110, 110, 650, 800, 500, 1600, 500, 170 };
@@ -94,6 +115,7 @@ static void free_samples(void)
             smp[i] = NULL;
         }
 }
+#endif
 
 static struct IOAudio *io[4];
 static BOOL busy[4];
@@ -151,9 +173,7 @@ void sound_task(void)
 
     /* synthesise sharing time with the painter (it never idles on a slow
      * machine, so anything lower would starve), then play above it */
-#ifndef KOI_ECS
     SetTaskPri(FindTask(NULL), -1);
-#endif
     if (!make_samples())
         goto out;
     SetTaskPri(FindTask(NULL), 3);
