@@ -1,0 +1,112 @@
+# Koi Pond
+
+An ambient Amiga program: a Japanese garden's koi pond at midday, seen from
+directly above, full screen in 256 colours. There is nothing to do. The koi
+swim, leaves drift down from the maple, dragonflies hover and dip, the
+bamboo spout trickles, and now and then a bush warbler sings. Click the
+water to scatter food. Esc, Q or the right mouse button leaves.
+
+Needs an **AGA** Amiga (A1200, A4000, CD32) with **Kickstart 3.0** or
+later. It starts from its Workbench icon or from a Shell.
+
+## What's on screen
+
+* **Koi**, nine of them: Kohaku, Sanke, Showa, Tancho, Yamabuki, Platinum,
+  Asagi, Chagoi and Kujaku. Each is a chain of twelve spine joints dragged
+  by its head, so turns bend the whole fish. The drawn spine carries a
+  travelling sine wave that grows toward the tail, and the strength of the
+  beat follows how hard the fish is working: a gliding koi barely ripples.
+  The body has a width profile and is texture-mapped from a pattern
+  generated per fish (value noise in body space, scale reticulation,
+  metallic highlights), lit across the back. Pectoral fins paddle, spread
+  when slow, fold when fast, and open on the inside of a turn. The tail
+  fans behind the peduncle and lags the wave. Fins are translucent, with
+  rays. Each koi casts a shadow on the pond floor, further off the nearer
+  it swims to the surface, and is tinted by the water the deeper it goes.
+* **Behaviour**: wandering with roaming goals chosen away from the other
+  koi, bank avoidance from a distance field, giving way to each other
+  (unless at different depths, when one passes over the other), loose
+  following, changes of pace from glide to burst, rising to nose the
+  surface (ripples, sometimes a plop), and feeding.
+* **The garden** is painted procedurally by `support/mkpond.py`: moss,
+  raked gravel round a stone, boulders, a pebble beach under clear water,
+  waterweed, lily pads with flowers, irises, azaleas, a stone lantern, a
+  bamboo spout, a zig-zag plank bridge and a red Japanese maple, all with
+  cast shadows. Koi pass under the pads, the bridge and the overhangs.
+* **Caustics** shimmer across the pond floor and **glints** flare on the
+  surface by colour cycling: no pixels are redrawn for them.
+* **Dragonflies**: two red akatombo on hardware sprites, each a body sprite
+  over a wing sprite, sixteen headings and three wing frames.
+* **Sound** on Paula's four channels: the trickle loops in stereo (a
+  different loop on each side), with the shishi-odoshi's knock, a bush
+  warbler, sparrows and plops placed left or right where they happen. All
+  of it is synthesised at startup.
+
+## How it works
+
+Five Exec tasks share the work:
+
+| Task | Priority | Job |
+| --- | --- | --- |
+| main (Workbench process) | 0 | screen, window, input, shutdown |
+| `koi.sim` | 1 | 50 Hz simulation; publishes world snapshots (triple buffered, semaphore) |
+| `koi.paint` | -1 | draws each snapshot into a chunky frame, converts changed tiles to planar, flips buffers with `ChangeScreenBuffer` |
+| `koi.light` | 5 | every frame: caustic and glint colours (`LoadRGB32`), fades, dragonfly sprites |
+| `koi.sound` | 3 | synthesises its samples (at -1), then plays them through audio.device |
+
+The painter keeps a 320x256 chunky frame in fast RAM. The garden is
+static, so each frame only puts back the 32x4 tiles the last frame drew
+on, then draws, with the rasteriser noting every tile it touches. Only
+those tiles (this frame's and the frame before last's, for the other
+buffer) go through the chunky-to-planar converter, a five-pass merge that
+writes one longword per bitplane per 32 pixels. Shadows and fin membranes
+are polygons filled through lookup tables (`lut_shadow`, `lut_fin`), so
+they darken or tint whatever is underneath; a koi's body is one textured
+polygon. Everything is integer maths, and `MULSHR` uses the 68020's 64-bit
+multiply.
+
+`support/mkpond.py` quantises the painting to 256 colours: a fixed block
+holds the caustic and glint cycles and the koi's pigment ramps (plus
+versions mixed into deep water), and k-means picks the rest from the
+painting and the colours the tables will produce.
+
+## Speed
+
+Measured in Amiberry with `KoiPond STATS` (fixed seed, nine koi):
+
+| Machine | Frames a second |
+| --- | --- |
+| A1200, 68030 at 14 MHz, cycle-exact, 8 MB fast RAM | about 11 |
+| Amiberry at full speed (not cycle-exact) | 49 (the 50 Hz cap) |
+
+On a machine as slow as the first, the painter notices during the
+fade-in and lets two or three koi go. A stock A1200 with no fast RAM will
+be slower still.
+
+## Building
+
+Needs bebbo's `m68k-amigaos-gcc` on the `PATH` and Python 3 with numpy
+and Pillow.
+
+```
+make            # build/KoiPond and build/KoiPond.info
+make preview    # run the pond on this machine; PPM frames in build/frames
+make test       # c2p check, and a run that fails if a dirty tile is missed
+```
+
+`host/preview.c` runs the same simulation and renderer natively, feeding
+two emulated display buffers only the tiles `scene_render` reports, so a
+missed tile shows up as a mismatch.
+
+## Running in Amiberry
+
+`run-amiberry.sh` boots the Workbench 3.1 A1200 image from a
+fujinet-nio-workspace checkout next to this one, with `build/share`
+mounted as `KOI:`. Extra arguments go to Amiberry, for example
+`-s cycle_exact=false -s cpu_cycle_exact=false -s cpu_memory_cycle_exact=false`
+for full speed. The `host/` scripts drive it over Amiberry's IPC socket:
+`amimouse.py` points and clicks, `amistats.sh` runs `KOI:KoiPond STATS`
+and screenshots the result.
+
+From a Shell, `KoiPond STATS` prints the frame rate and where the time
+goes when you leave.
