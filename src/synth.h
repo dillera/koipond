@@ -15,5 +15,6 @@ void synth_plop(LONG *mix, BYTE *out, LONG n);
 
 enum SoundEvent { SND_PLOP, SND_GULP, SND_DRIP };
 void sound_event(int kind, int x);      /* any task; dropped if busy */
+void sound_mute(int on);                /* silence, or not */
 
 #endif

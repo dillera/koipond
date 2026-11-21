@@ -38,6 +38,13 @@ void sound_event(int kind, int x)
     evHead = next;
 }
 
+static volatile BOOL muted;
+
+void sound_mute(int on)
+{
+    muted = on;
+}
+
 static ULONG rs = 0x51F15EED;
 
 static ULONG srand32(void)
@@ -170,6 +177,17 @@ void sound_task(void)
 
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
         WaitTOF();
+        if (muted) {
+            /* cut anything playing; forget what happens meanwhile */
+            for (ch = 0; ch < 4; ch++)
+                if (busy[ch]) {
+                    AbortIO((struct IORequest *)io[ch]);
+                    WaitIO((struct IORequest *)io[ch]);
+                    busy[ch] = FALSE;
+                }
+            evTail = evHead;
+            continue;
+        }
         while (evTail != evHead) {
             int kind = evKind[evTail], x = evX[evTail];
             evTail = (evTail + 1) % EVQ;

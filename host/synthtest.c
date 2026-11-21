@@ -6,6 +6,7 @@
 #include "../src/synth.h"
 
 void sound_event(int kind, int x) { (void)kind; (void)x; }
+void sound_mute(int on) { (void)on; }
 
 static void wav(const char *path, const BYTE *s, long n)
 {

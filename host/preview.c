@@ -11,6 +11,7 @@
 #include "../src/synth.h"
 
 void sound_event(int kind, int x) { (void)kind; (void)x; }
+void sound_mute(int on) { (void)on; }
 
 static UBYTE frame[POND_W * POND_H], above[POND_W * POND_H];
 static UBYTE disp[2][POND_W * POND_H];
@@ -45,6 +46,10 @@ int main(int argc, char **argv)
     for (t = 1; t <= ticks; t++) {
         if (t == 300)
             sim_feed(150, 120);
+        if (t == 600)
+            sim_want(2);        /* most leave by the stream... */
+        if (t == 2400)
+            sim_want(9);        /* ...and come back */
         sim_step();
         if (t % 2)
             continue;

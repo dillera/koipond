@@ -37,7 +37,15 @@ typedef struct {
     LONG gx, gy;            /* where it's idly heading, 1/256 px */
     WORD roam;              /* ticks until it picks somewhere else */
     UBYTE variety;
+    UBYTE state, wp;        /* coming or going: where on the stream route */
 } Koi;
+
+/* Koi come and go by the stream that runs off the right edge under the
+ * bridge: in from off-screen along its middle, or out the same way. */
+enum { K_AWAY, K_IN, K_HOME, K_OUT };
+static const WORD route[4][2] = { { 236, 182 }, { 268, 196 }, { 300, 206 }, { 358, 222 } };
+static volatile int wantKoi = MAX_KOI;
+static WORD nextMove;
 
 typedef struct {
     WORD x, y, r, max;      /* 1/16 px */
@@ -381,6 +389,7 @@ static void init_koi(int i, int variety)
     k->finPhase = rnd();
     k->target = -1;
     k->mood = RND(200);
+    k->state = K_HOME;
     place_koi(k);
     gen_koi(i, variety, rnd());
 }
@@ -398,10 +407,37 @@ static void koi_step(int idx)
     LONG want = k->wander;
     int ahead = 13 + (int)(k->speed >> 5), fa, fh, j, i;
 
-    /* the bank: look ahead, turn toward open water */
+    /* on the stream: follow its middle from point to point */
+    if (k->state != K_HOME) {
+        int w = k->wp;
+        LONG dx = (((LONG)route[w][0] << 8) - hx) >> 8, dy = (((LONG)route[w][1] << 8) - hy) >> 8;
+        if (dx * dx + dy * dy < 14 * 14) {
+            if (k->state == K_OUT && w < 3)
+                k->wp++;
+            else if (k->state == K_IN && w > 0)
+                k->wp--;
+            else if (k->state == K_IN) {
+                k->state = K_HOME;
+                k->roam = 0;
+                k->mood = 0;
+            }
+        }
+        want = (WORD)(iatan2(dy, dx) - k->heading) / 3;
+        k->target = -1;
+        k->hunger = 0;
+        k->surface = 0;
+        k->depthGoal = 90;
+        if (k->state == K_OUT && k->x[NJ - 1] > (344L << 8)) {
+            k->state = K_AWAY;
+            return;
+        }
+    }
+
+    /* the bank: look ahead, turn toward open water (not on the stream,
+     * where the screen's edge would turn travellers back) */
     fa = field_at(hx + ((cs * ahead) >> 6), hy + ((sn * ahead) >> 6));
     fh = field_at(hx, hy);
-    if (fa < 24 || fh < 14) {
+    if ((fa < 24 || fh < 14) && !(k->state != K_HOME && hx > (226L << 8))) {
         int f = fa < fh ? fa : fh;
         WORD diff = (WORD)(field_away(hx + ((cs * ahead) >> 6), hy + ((sn * ahead) >> 6)) - k->heading);
         LONG push = (LONG)(24 - f) * 46;
@@ -417,7 +453,7 @@ static void koi_step(int idx)
     for (j = 0; j < nkoi; j++) {
         Koi *o = &koi[j];
         int dz = o->depth - k->depth, jj;
-        if (j == idx)
+        if (j == idx || o->state == K_AWAY)
             continue;
         if (dz < 0)
             dz = -dz;
@@ -438,7 +474,7 @@ static void koi_step(int idx)
                 }
             }
         }
-        if (k->target < 0 && (idx % 3) == 0 && ((tick + idx) & 3) == 0) {
+        if (k->state == K_HOME && k->target < 0 && (idx % 3) == 0 && ((tick + idx) & 3) == 0) {
             LONG dx = (o->x[0] - hx) >> 8, dy = (o->y[0] - hy) >> 8;
             if (dx < 70 && dx > -70 && dy < 70 && dy > -70 && dx * dx + dy * dy < 70 * 70) {
                 WORD rel = (WORD)(iatan2(dy, dx) - k->heading);
@@ -461,7 +497,7 @@ static void koi_step(int idx)
                 continue;
             for (j = 0; j < nkoi; j++) {
                 LONG dx = (koi[j].x[0] - x) >> 8, dy = (koi[j].y[0] - y) >> 8;
-                if (j != idx && dx * dx + dy * dy < near)
+                if (j != idx && koi[j].state != K_AWAY && dx * dx + dy * dy < near)
                     near = dx * dx + dy * dy;
             }
             if (near > best) {
@@ -472,7 +508,7 @@ static void koi_step(int idx)
         }
         k->roam = 300 + RND(600);
     }
-    if (k->target < 0) {
+    if (k->target < 0 && k->state == K_HOME) {
         LONG dx = (k->gx - hx) >> 8, dy = (k->gy - hy) >> 8;
         if (dx * dx + dy * dy > 30 * 30)
             want += (WORD)(iatan2(dy, dx) - k->heading) / 20;
@@ -528,7 +564,9 @@ static void koi_step(int idx)
     }
     k->heading += k->turn;
 
-    if (--k->mood <= 0 && k->target < 0) {
+    if (k->state != K_HOME) {
+        k->cruise = 120;
+    } else if (--k->mood <= 0 && k->target < 0) {
         int r = RND(100);
         if (r < 45) {
             k->cruise = 36 + RND(40);
@@ -704,8 +742,81 @@ void sim_init(ULONG seed)
 
 void sim_set_count(int n)
 {
-    if (n > 0 && n < nkoi)
-        nkoi = n;
+    int i;
+    for (i = n; i < nkoi; i++)
+        koi[i].state = K_AWAY;
+    wantKoi = n;
+}
+
+void sim_want(int n)
+{
+    wantKoi = n < 0 ? 0 : n > MAX_KOI ? MAX_KOI : n;
+    nextMove = 0;
+}
+
+/* lay a koi just off the right edge, nosing up the stream */
+static void arrive(Koi *k)
+{
+    LONG x = (LONG)(338 + RND(6)) << 8, y = (LONG)(219 + RND(4)) << 8;
+    int i;
+    k->heading = iatan2(route[2][1] - (y >> 8), route[2][0] - (x >> 8));
+    for (i = 0; i < NJ; i++) {
+        k->x[i] = x - ((COS(k->heading) * (k->seg * i >> 8)) >> 6);
+        k->y[i] = y - ((SIN(k->heading) * (k->seg * i >> 8)) >> 6);
+    }
+    k->state = K_IN;
+    k->wp = 2;
+    k->speed = k->cruise = 120;
+    k->depth = k->depthGoal = 90;
+    k->turn = k->wander = 0;
+    k->target = -1;
+    k->hunger = k->surface = 0;
+}
+
+/* one at a time, a second or two apart: someone leaves by the stream
+ * (whoever is nearest it), or someone comes in (or turns back) */
+static void traffic(void)
+{
+    int i, home = 0, away = 0, pick = -1;
+    if (--nextMove > 0)
+        return;
+    for (i = 0; i < nkoi; i++) {
+        if (koi[i].state == K_HOME || koi[i].state == K_IN)
+            home++;
+        else if (koi[i].state == K_AWAY)
+            away++;
+    }
+    if (home < wantKoi) {
+        for (i = 0; i < nkoi && pick < 0; i++)
+            if (koi[i].state == K_OUT)
+                pick = i;
+        if (pick >= 0) {
+            koi[pick].state = K_IN;
+            if (koi[pick].wp > 0)
+                koi[pick].wp--;
+        } else if (away) {
+            int n = RND(away);
+            for (i = 0; i < nkoi; i++)
+                if (koi[i].state == K_AWAY && n-- == 0)
+                    arrive(&koi[i]);
+        }
+        nextMove = 60 + RND(60);
+    } else if (home > wantKoi) {
+        LONG best = 0x7fffffff;
+        for (i = 0; i < nkoi; i++)
+            if (koi[i].state == K_HOME || koi[i].state == K_IN) {
+                LONG dx = (koi[i].x[0] >> 8) - route[0][0], dy = (koi[i].y[0] >> 8) - route[0][1];
+                if (dx * dx + dy * dy < best) {
+                    best = dx * dx + dy * dy;
+                    pick = i;
+                }
+            }
+        if (pick >= 0) {
+            koi[pick].state = K_OUT;
+            koi[pick].wp = koi[pick].x[0] > ((LONG)route[1][0] << 8) ? 2 : 0;
+        }
+        nextMove = 50 + RND(50);
+    }
 }
 
 void sim_step(void)
@@ -713,8 +824,10 @@ void sim_step(void)
     int i;
     tick++;
     take_feed();
+    traffic();
     for (i = 0; i < nkoi; i++)
-        koi_step(i);
+        if (koi[i].state != K_AWAY)
+            koi_step(i);
     for (i = 0; i < nrip; i++) {
         Rip *r = &rip[i];
         r->r += 9;
@@ -898,14 +1011,20 @@ static void build_pose(int idx, KoiPose *p)
 void sim_snapshot(World *w)
 {
     int i, j;
+    WORD depth[MAX_KOI];
+    int n = 0;
     w->tick = tick;
-    w->nkoi = nkoi;
     for (i = 0; i < nkoi; i++) {
-        build_pose(i, &w->koi[i]);
-        w->order[i] = i;
+        if (koi[i].state == K_AWAY)
+            continue;
+        build_pose(i, &w->koi[n]);
+        depth[n] = koi[i].depth;
+        w->order[n] = n;
+        n++;
     }
-    for (i = 1; i < nkoi; i++)
-        for (j = i; j > 0 && koi[w->order[j]].depth > koi[w->order[j - 1]].depth; j--) {
+    w->nkoi = n;
+    for (i = 1; i < n; i++)
+        for (j = i; j > 0 && depth[w->order[j]] > depth[w->order[j - 1]]; j--) {
             UBYTE t = w->order[j];
             w->order[j] = w->order[j - 1];
             w->order[j - 1] = t;

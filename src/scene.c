@@ -239,6 +239,31 @@ ULONG (*scene_clock)(void);
 ULONG scene_prof[6];
 #define PROF(k) do { if (scene_clock) { ULONG t_ = scene_clock(); scene_prof[k] += t_ - pt_; pt_ = t_; } } while (0)
 
+/* text, with a soft shadow below and to the right so it reads over
+ * grass, gravel or water alike */
+const TextImg *volatile scene_text[2];
+
+static int text_px(const TextImg *t, int x, int y)
+{
+    return (unsigned)x < (unsigned)t->w && (unsigned)y < (unsigned)t->h && t->mask[y * t->w + x];
+}
+
+static void text(const TextImg *t)
+{
+    UBYTE white = pigment_ramp[PIG_WHITE][SHADES - 1];
+    int x, y;
+    for (y = 0; y <= t->h; y++)
+        for (x = 0; x <= t->w; x++) {
+            int px = t->x + x, py = t->y + y;
+            if ((unsigned)px >= POND_W || (unsigned)py >= POND_H)
+                continue;
+            if (text_px(t, x, y))
+                plot(px, py, white, 0);
+            else if (text_px(t, x - 1, y - 1) || text_px(t, x - 1, y) || text_px(t, x, y - 1))
+                plot(px, py, lut_shadow[0][frame[py * POND_W + px]], 0);
+        }
+}
+
 /* a dragonfly's shadow on the water: a body stroke and a wing stroke */
 static void dragon_shadow(const Dragonfly *d)
 {
@@ -287,6 +312,11 @@ const UBYTE *scene_render(const World *w)
             floater(&w->flt[i]);
     for (i = 0; i < DRAGONS; i++)
         dragon_shadow(&w->df[i]);
+    for (i = 0; i < 2; i++) {
+        const TextImg *t = scene_text[i];
+        if (t)
+            text(t);
+    }
 
     PROF(4);
     for (i = 0; i < NTILES; i++) {

@@ -82,7 +82,8 @@ void sim_init(ULONG seed);
 void sim_step(void);
 void sim_snapshot(World *w);
 void sim_feed(WORD x, WORD y);          /* pixel coordinates */
-void sim_set_count(int n);              /* fewer koi for slow machines */
+void sim_set_count(int n);              /* fewer koi for slow machines, at once */
+void sim_want(int n);                   /* koi come and go by the stream */
 extern UBYTE koi_tex[MAX_KOI][TEX_V * TEX_U];
 extern UBYTE koi_fins[MAX_KOI][4];     /* lut_fin rows: pectoral membrane, ray; tail membrane, ray */
 extern UBYTE float_tex[4][8 * 8];
@@ -99,6 +100,13 @@ void dragon_dipped(LONG x, LONG y);     /* sim.c: 1/256 px */
  * display buffer two frames back needs refreshed */
 void scene_init(UBYTE *frame, UBYTE *above);
 const UBYTE *scene_render(const World *w);
+
+/* a line of white text over everything, from a mask of w x h (0 or 1) */
+typedef struct {
+    UBYTE *mask;
+    WORD w, h, x, y;
+} TextImg;
+extern const TextImg *volatile scene_text[2];   /* the info line, a brief note */
 
 /* c2p.c */
 void c2p_tiles(const UBYTE *chunky, UBYTE *const *planes, LONG bpr, int depth,

@@ -3,8 +3,15 @@
 An ambient Amiga program: a Japanese garden's koi pond at midday, seen from
 directly above, full screen in 256 colours. There is nothing to do. The koi
 swim, leaves drift down from the maple, dragonflies hover and dip, the
-bamboo spout trickles, and now and then a bush warbler sings. Click the
-water to scatter food. Esc, Q or the right mouse button leaves.
+bamboo spout drips, and now and then a bush warbler sings.
+
+| Key | |
+| --- | --- |
+| click the water | scatter food |
+| 0 to 9 | how many koi: they leave, or arrive, one at a time by the stream under the bridge |
+| S | sound off and on |
+| I | show or hide "Koi Pond Amiga by Diller 2026 GPL3" |
+| Esc, Q, right button | leave |
 
 Needs an **AGA** Amiga (A1200, A4000, CD32) with **Kickstart 3.0** or
 later. It starts from its Workbench icon or from a Shell.
@@ -118,3 +125,7 @@ and screenshots the result.
 
 From a Shell, `KoiPond STATS` prints the frame rate and where the time
 goes when you leave.
+
+## Licence
+
+GPL version 3; see `LICENSE`.

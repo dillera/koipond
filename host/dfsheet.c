@@ -3,6 +3,7 @@
 #include "../src/koi.h"
 
 void sound_event(int kind, int x) { (void)kind; (void)x; }
+void sound_mute(int on) { (void)on; }
 void dragon_dipped(LONG x, LONG y) { (void)x; (void)y; }
 
 int main(void)
