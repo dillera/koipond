@@ -569,7 +569,7 @@ static void koi_step(int idx)
     k->heading += k->turn;
 
     if (k->state != K_HOME) {
-        k->cruise = 160;
+        k->cruise = 240;        /* a quick dash along the stream */
     } else if (--k->mood <= 0 && k->target < 0) {
         int r = RND(100);
         if (r < 45) {
@@ -772,7 +772,7 @@ void sim_want(int n)
 /* lay a koi just off the right edge, nosing up the stream */
 static void arrive(Koi *k)
 {
-    LONG x = (LONG)(338 + RND(6)) << 8, y = (LONG)(219 + RND(4)) << 8;
+    LONG x = (LONG)(324 + RND(4)) << 8, y = (LONG)(214 + RND(4)) << 8;
     int i;
     k->heading = iatan2(route[2][1] - (y >> 8), route[2][0] - (x >> 8));
     for (i = 0; i < NJ; i++) {
@@ -781,15 +781,16 @@ static void arrive(Koi *k)
     }
     k->state = K_IN;
     k->wp = 2;
-    k->speed = k->cruise = 160;
+    k->speed = k->cruise = 240;
     k->depth = k->depthGoal = 90;
     k->turn = k->wander = 0;
     k->target = -1;
     k->hunger = k->surface = 0;
 }
 
-/* one at a time, a second or two apart: someone leaves by the stream
- * (whoever is nearest it), or someone comes in (or turns back) */
+/* a koi at a time, a fraction of a second apart, until the count is
+ * right: someone leaves by the stream (whoever is nearest it), or someone
+ * comes in at the edge (or turns back) */
 static void traffic(void)
 {
     int i, home = 0, away = 0, pick = -1;
@@ -815,7 +816,7 @@ static void traffic(void)
                 if (koi[i].state == K_AWAY && n-- == 0)
                     arrive(&koi[i]);
         }
-        nextMove = 60 + RND(60);
+        nextMove = 10 + RND(8);
     } else if (home > wantKoi) {
         LONG best = 0x7fffffff;
         for (i = 0; i < nkoi; i++)
@@ -830,7 +831,7 @@ static void traffic(void)
             koi[pick].state = K_OUT;
             koi[pick].wp = koi[pick].x[0] > ((LONG)route[1][0] << 8) ? 2 : 0;
         }
-        nextMove = 50 + RND(50);
+        nextMove = 6 + RND(6);
     }
 }
 
