@@ -20,7 +20,9 @@ cp "$HERE/support/startup-sequence" "$STAGE/S/Startup-Sequence"
 cp "$HERE/support/disk-readme.txt" "$STAGE/ReadMe"
 python3 "$HERE/support/mkicon.py" "$HERE/art/readme.png" "$STAGE/ReadMe.info" SYS:Utilities/MultiView
 cp "$HERE/LICENSE" "$STAGE/LICENSE"
-cp -R "$HERE/src" "$HERE/support" "$HERE/host" "$HERE/art" "$HERE/docs" "$STAGE/Source/"
+cp -R "$HERE/src" "$HERE/support" "$HERE/host" "$HERE/art" "$STAGE/Source/"
+mkdir -p "$STAGE/Source/docs"
+cp "$HERE/docs/how-it-works.md" "$STAGE/Source/docs/"     # no room for the PDF
 cp "$HERE/Makefile" "$HERE/README.md" "$HERE/run-amiberry.sh" "$HERE/LICENSE" "$STAGE/Source/"
 find "$STAGE" -name '__pycache__' -prune -exec rm -rf {} +
 

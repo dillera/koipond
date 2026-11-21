@@ -1,0 +1,612 @@
+% Koi Pond: the AGA and OCS/ECS versions explained.
+% Build: make doc  (pdflatex, run twice), or pdflatex koipond.tex in docs/.
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{pond}{HTML}{1F5C66}
+\definecolor{koired}{HTML}{C8321E}
+\definecolor{note}{HTML}{555555}
+
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist{itemsep=2pt,topsep=4pt}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  rulecolor=\color{black!25},
+  backgroundcolor=\color{black!3},
+  xleftmargin=4pt, xrightmargin=4pt,
+  aboveskip=8pt, belowskip=8pt,
+  commentstyle=\color{note}\itshape,
+  keywordstyle=\bfseries,
+  language=C,
+  morekeywords={WORD,UWORD,LONG,ULONG,UBYTE},
+}
+
+\title{\textbf{Koi Pond}\\[4pt]
+  \large An ambient koi pond for the Amiga:\\ the AGA and OCS/ECS versions explained}
+\author{Diller}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Koi Pond is a full-screen, top-down view of a Japanese garden's koi
+pond at midday. There is nothing to do: koi swim, leaves drift down from a
+maple, dragonflies hover and dip, a bamboo spout drips. It comes in two
+versions built from one source tree. \emph{KoiPond} needs the AGA chipset
+(A1200, A4000, CD32) and paints in 256 colours with a chunky renderer and a
+chunky-to-planar converter. \emph{KoiPondECS} runs on an Amiga~500 with
+Kickstart~1.3 and 1\,MB, and paints the same pond in 64 colours of Extra
+Half-Brite whose palette the copper reloads every eight lines, with the koi
+drawn by the blitter. This document explains how both work: the shared
+simulation that makes the koi swim, the two painters, and the measurements
+that shaped the A500 version.
+\end{abstract}
+
+\begin{figure}[h]
+  \centering
+  \begin{subfigure}{0.49\linewidth}
+    \includegraphics[width=\linewidth]{img/aga.png}
+    \caption{AGA: 256 colours, textured koi, translucent fins.}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.49\linewidth}
+    \includegraphics[width=\linewidth]{img/ecs.png}
+    \caption{ECS: sliced Extra Half-Brite, blitter-drawn koi.}
+  \end{subfigure}
+  \caption{The same pond on an A1200 and on an A500 (Amiberry screenshots,
+  320$\times$256 shown at twice the size).}
+  \label{fig:shots}
+\end{figure}
+
+\clearpage
+\tableofcontents
+\clearpage
+
+%======================================================================
+\section{Overview}
+
+Both versions share the simulation (\code{src/sim.c}, \code{src/dragon.c},
+\code{src/fixmath.c}) and the sound task (\code{src/sound.c}); each has its
+own front end and painter. The garden itself is painted ahead of time, on
+the build machine, by \code{support/mkpond.py}, which also writes the palette
+and lookup tables as C data.
+
+\begin{table}[h]
+\centering
+\begin{tabularx}{\linewidth}{>{\raggedright}p{3.2cm}XX}
+\toprule
+ & \textbf{KoiPond (AGA)} & \textbf{KoiPondECS (OCS/ECS)} \\
+\midrule
+Machine & A1200, A4000, CD32; Kickstart 3.0+ & any Amiga; Kickstart 1.3+; 1\,MB \\
+Screen & 320$\times$256, 8 bitplanes, 256 colours & 320$\times$256, 6 bitplanes, Extra Half-Brite, palette sliced every 8 lines \\
+Frame & chunky buffer in fast RAM, dirty 32$\times$4 tiles, C2P & planar, drawn in place; blitter restores the garden \\
+Koi body & one texture-mapped polygon & blitter-filled masks stamped into the planes \\
+Fins, shadows & polygons through lookup tables (translucent) & stippled fins; shadows and rims on the half-brite plane \\
+Simulation & 50 steps a second & 12.5 steps a second (\code{SIM_DT}=4) \\
+Sound & synthesised at startup & made on the build machine \\
+Double buffer & \code{ChangeScreenBuffer} & bitplane pointers patched in the copper list \\
+\bottomrule
+\end{tabularx}
+\caption{The two versions at a glance.}
+\end{table}
+
+\paragraph{Units.} The simulation works in 1/256 pixel, poses in 1/16 pixel.
+Angles are binary (65536 to a turn); \code{SIN} and \code{COS} return Q14
+from a 1024-entry table. Rates and timers are per 50\,Hz tick, and a
+simulation step covers \code{SIM_DT} ticks: 1 on AGA, 4 on ECS. All
+arithmetic is integer.
+
+%======================================================================
+\section{Tasks}
+
+Each version is five Exec tasks. The main task owns the screen, the window
+and input; the simulation publishes \emph{snapshots} of the world for the
+painter; the light task animates the palette and the sprites every frame;
+the sound task plays Paula.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  task/.style={draw, rounded corners=3pt, minimum width=2.6cm, minimum height=0.9cm, align=center, fill=pond!8},
+  arr/.style={-{Latex[length=2mm]}, thick},
+  font=\small]
+  \node[task] (main) {main\\\footnotesize input, screen};
+  \node[task, right=1.6cm of main] (sim) {koi.sim\\\footnotesize step, snapshot};
+  \node[task, right=1.6cm of sim] (paint) {koi.paint\\\footnotesize draw, flip};
+  \node[task, below=1.1cm of sim] (light) {koi.light\\\footnotesize shimmer, sprites};
+  \node[task, below=1.1cm of paint] (sound) {koi.sound\\\footnotesize Paula};
+  \draw[arr] (main) -- node[above, font=\footnotesize]{clicks, 0--9} (sim);
+  \draw[arr] (sim) -- node[above, font=\footnotesize]{World} (paint);
+  \draw[arr] (sim) -- node[left, font=\footnotesize]{dragonflies} (light);
+  \draw[arr] (sim) -- node[pos=0.5, above right=0pt, font=\footnotesize]{sound events} (sound);
+  \draw[arr, dashed] (main.north) -- ++(0,0.45) -| node[pos=0.25, above, font=\footnotesize]{help, credits, notes} (paint.north);
+\end{tikzpicture}
+\caption{The tasks and what passes between them.}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+Task & AGA priority & ECS priority \\
+\midrule
+\code{koi.light} & 5 & 5 \\
+\code{koi.sound} & $-1$ while synthesising, then 3 & 3 \\
+main (input) & 0 & 0 \\
+\code{koi.sim} & 1 & $-1$ \\
+\code{koi.paint} & $-1$ & $-2$ \\
+\bottomrule
+\end{tabular}
+\caption{Priorities. On the A500 the input loop outranks both the simulation
+and the painter, so keys are always answered; the simulation outranks the
+painter, so the pond keeps time and the painter draws as often as what is
+left allows.}
+\end{table}
+
+\paragraph{Snapshots.} The painter sees only a \code{World}: per koi a
+\code{KoiPose} (the outline points, fins, tail, eyes, shadow offset and
+depth), plus ripples, floating things and dragonflies. Two are allocated.
+After a step, if the painter has taken the previous snapshot, the simulation
+fills the slot the painter is not reading, publishes it under a semaphore
+and signals the painter. A slow painter simply skips snapshots; a fast one
+waits for the next.
+
+\paragraph{Pacing.} On AGA the simulation waits for each vertical blank. On
+ECS a vertical-blank interrupt server counts frames, and the simulation
+steps once every \code{SIM_DT} frames by that count, always yielding at
+least one frame so the painter is never shut out. A step that ran long is
+made up at the next frame.
+
+%======================================================================
+\section{The koi}
+
+\subsection{A spine dragged by its head}
+
+A koi is a chain of $N_J = 12$ joints, head first. Each step the head moves
+\code{speed} along \code{heading}, and each following joint is pulled back
+to the fixed spacing $s$ from the one before, along the line between them:
+\[
+  \mathbf{x}_i \leftarrow \mathbf{x}_{i-1} + (\mathbf{x}_i-\mathbf{x}_{i-1})\,\frac{s}{\lVert\mathbf{x}_i-\mathbf{x}_{i-1}\rVert}.
+\]
+Turns therefore bend the whole fish along the path its head took. The
+spacing is $s = 0.73\,L/(N_J-1)$ for a koi of length $L$: the spine covers
+73\% of the fish and the tail fan supplies the rest.
+
+The factor $s/d$ needs neither a square root nor a divide. With
+$r = d^2/s^2$ computed as $d^2 \cdot (2^{22}/s^2) \gg 14$ (the reciprocal
+kept per koi), a 256-entry table of $1/\sqrt{r}$ gives $s/d$ to 0.4\%. Only a
+joint more than twice its spacing off falls back to an integer square root.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.9, font=\footnotesize]
+  % spine
+  \foreach \i/\x/\y in {0/0/0, 1/1/0.15, 2/2/0.35, 3/3/0.45, 4/4/0.4, 5/5/0.2, 6/6/-0.1, 7/7/-0.35, 8/8/-0.45, 9/9/-0.35, 10/10/-0.05, 11/11/0.3}
+    { \coordinate (j\i) at (\x,\y); }
+  \draw[thick, pond] (j0) \foreach \i in {1,...,11} { -- (j\i) };
+  \foreach \i in {0,...,11} { \fill[pond] (j\i) circle (2pt); }
+  % ribs
+  \foreach \i/\w in {1/0.55, 3/0.68, 5/0.6, 7/0.45, 9/0.3}
+    { \draw[koired, thin] ($(j\i)+(0,\w)$) -- ($(j\i)-(0,\w)$); }
+  \node[below=2pt] at (j0) {head};
+  \node[right] at (j11) {tail};
+  \draw[{Latex}-, thick] (-1.4,0) -- (-0.25,0) node[midway, above] {heading};
+  \draw[<->, note] (4,-1.15) -- (5,-1.15) node[midway, below] {$s$};
+  \node[koired, align=center] at (3,1.4) {ribs: $\pm w_i$ along the normal};
+\end{tikzpicture}
+\caption{The spine (blue), with a travelling wave added when the pose is
+built, and some of its ribs (red).}
+\end{figure}
+
+\subsection{The travelling wave}
+
+The wave is added only to the drawn spine, so the chain never feels it.
+Joint $i$ moves along the normal to its neighbours' direction by
+\[
+  o_i = \frac{a\,e_i}{256}\,\sin(\phi - i\,k), \qquad
+  e_i = 24 + 232\,\frac{i^2}{(N_J-1)^2},\quad k = 5400,
+\]
+so the wave grows from the head to the tail ($e_i$ from 24 to 256) and its
+crests travel tailward, about one wave to a body. The beat follows the
+effort the fish is making:
+\[
+  \text{effort} = \tfrac{256}{300}\,\text{cruise} + 5\,\max(0,\text{cruise}-\text{speed}) + \tfrac{|\text{turn}|}{6},
+\]
+clamped to 256. The amplitude $a$ eases toward $L\,(7 + 22\,\text{effort}/256)$
+and the phase advances by $560 + 9\,\text{speed} + 2\,\text{effort}$ each tick: a
+gliding koi barely ripples, while one accelerating or turning beats hard.
+
+The tangents need no arctangent. The chain keeps joints $s$ apart, so the
+difference of a joint's neighbours, scaled by a precomputed $1/(2s)$, is a
+unit vector short only by the cosine of half the bend. On the waved spine one
+Newton step, $f = (3 - r)/2$ with $r$ the squared length, takes out the length
+the wave's slope adds.
+
+\subsection{Outline, fins and tail}
+
+The half widths follow a profile \code{wprof}, widest at joint 3; the ribs
+sit $\pm w_i$ along each normal, so the outline bends with the wave. Three
+snout points round off the head, and the eyes sit just behind them.
+
+\begin{description}
+\item[Pectoral fins] root on ribs 2 and 3, just inside the flank. Their angle
+  from the backward tangent is $\alpha = b + \text{paddle}\cdot\sin(\phi_f)
+  \mp 3\,\text{turn}$, with $b$ and the paddle growing as the fish slows: slow
+  koi hold their fins wide and paddle them a quarter cycle apart, fast ones
+  fold them, and the fin on the inside of a turn opens. Seen from above, the
+  pelvic fins hide under the belly, so they are not posed.
+\item[The tail] fans out behind the last rib. Its axis is the backward
+  tangent swung by $\cos(\phi - N_J k)\cdot a\cdot 150/L$, a quarter cycle out
+  of step with the sway, and it spreads wider when gliding, fluttering at
+  twice the beat.
+\end{description}
+
+\subsection{Depth and shadow}
+
+\code{depth} runs from 0 (the surface) to 256 (the floor). The shadow is the
+outline offset by $(16 + 118h/256,\ 22 + 160h/256)/16$ pixels, where $h$ is
+the water depth under the fish times how far it is above the floor: a koi
+high over deep water throws its shadow furthest. Koi are drawn deepest
+first.
+
+\subsection{Behaviour}
+
+Each step sums a steering request in binary angle:
+\begin{itemize}
+\item \textbf{wander}: a random walk that decays $1/64$ a tick;
+\item \textbf{a roaming goal}: every few hundred ticks the koi picks whichever
+  of 24 open spots is furthest from the others;
+\item \textbf{banks}: a distance field (80$\times$64 cells of 4 pixels) read at
+  the head and ahead of it; near a bank the koi steers up its gradient and
+  slows;
+\item \textbf{giving way} to koi ahead, unless at different depths, when one
+  passes over the other; \textbf{loose following};
+\item \textbf{pace}: gliding, swimming or a short burst, chosen by mood;
+\item \textbf{the surface}: now and then a koi rises to nose it, with ripples
+  and sometimes a plop; \textbf{feeding}: a click scatters pellets and makes
+  every koi hungry.
+\end{itemize}
+The turn eases toward the request and is limited by speed, so a koi cannot
+turn tighter than about a third of its length. The number keys set how many
+koi there should be; one at a time, a koi leaves along the stream under the
+bridge, or arrives from off the edge, following four waypoints.
+
+%======================================================================
+\section{The garden}
+
+\code{support/mkpond.py} paints the garden in floating point with numpy:
+raked gravel round a stone, boulders, a pebble beach under clear water,
+waterweed, lily pads with flowers, irises, azaleas, a stone lantern, a bamboo
+spout, a zig-zag plank bridge and a red Japanese maple, all with cast
+shadows, plus a depth map from the pond's signed distance field. Caustic
+networks (a warped Worley pattern) are marked in lit water. It writes the
+\emph{above-water mask} (pads, the bridge, overhangs: koi pass under them),
+the swim field and floor depth, and the palette.
+
+\paragraph{AGA palette.} 256 entries: 1--24 caustics (4 depth zones
+$\times$ 6 phases), 25--30 glints, 31--75 nine pigment ramps of five shades,
+76--120 the same ramps mixed into deep water, and 121--255 chosen by k-means
+from the painting together with samples of every colour the lookup tables
+will produce (shadowed water, ripples, fins over water, deeper ramps).
+
+\paragraph{ECS palette.} See Section~\ref{sec:ehb}.
+
+%======================================================================
+\section{The AGA version}
+
+\subsection{A chunky frame with dirty tiles}
+
+The painter keeps a 320$\times$256 byte-per-pixel frame in fast RAM. The
+garden is static, so each frame first puts back only the 32$\times$4 tiles
+the previous frame drew on, then draws, with the rasteriser marking every
+tile it touches. Only those tiles, this frame's and the frame-before-last's
+(the other display buffer last showed that one), go through the
+chunky-to-planar converter. Each tile row is 32 pixels, so a five-pass merge
+gives exactly one longword write per bitplane.
+
+\subsection{Rasterising}
+
+\begin{itemize}
+\item \code{poly_tex}: a koi's body is one textured polygon of about 27
+  vertices. Each koi has a 64$\times$16 texture generated in body space
+  (value noise at three scales, per-variety rules for kohaku, sanke, showa,
+  tancho and the metallic and scaled varieties, a reticulated scale pattern,
+  lit across the back), mapped with $u$ along the body and $v$ across it.
+\item \code{poly_lut}: shadows and fin membranes write \code{lut[under]}, so
+  they darken or tint whatever is beneath them; fin rays are lines through
+  another table. A caustic under a shadow stops shimmering because the
+  shadow maps it to a static colour.
+\item Depth: body texels pass through one of four \code{lut_depth} tables
+  that mix in deep water.
+\end{itemize}
+Koi whose bounds touch above-water tiles draw with masked spans, so they slip
+under pads and the bridge; all others skip the test.
+
+\subsection{Light, sprites and sound}
+
+Caustics and glints are pure colour cycling: each zone's six entries blend
+from unlit to lit by $\max(\cos,0)^2$ a sixth of a turn apart, so bands sweep
+along the network, and \code{LoadRGB32} sends 30 entries a frame. The two
+dragonflies are hardware sprites, a body sprite over a wing sprite, sixteen
+headings and three wing frames. The sounds (drips, laps, the shishi-odoshi's
+knock, a bush warbler, sparrows, plops) are synthesised into 8-bit samples at
+startup and played on Paula's four channels on the side where things happen.
+
+%======================================================================
+\section{The OCS/ECS version}
+
+The A500 has a 7\,MHz 68000, no fast RAM in a stock configuration, 32
+palette registers and no chunky-to-planar shortcut. Converting a chunky
+frame was never an option; instead the pond is drawn directly in bitplanes,
+with the blitter doing nearly all of the pixel work.
+
+\subsection{Sliced Extra Half-Brite}
+\label{sec:ehb}
+
+The screen is lores Extra Half-Brite: six bitplanes, where the sixth halves
+any of the 32 colours, for 64. A user copper list then reloads entries 1--14
+in the horizontal blank before every eighth line, so each of the 32 bands of
+rows has its own 14 garden colours. Entries 15--31 stay put on every line:
+glints (15--16), the koi and sprite colours (17--27), the ripple colour (28)
+and three caustic phases (29--31).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize, x=1cm, y=0.42cm]
+  \foreach \b in {0,...,5} {
+    \fill[pond!\the\numexpr 10+\b*12\relax] (0,-\b) rectangle (6,-\b-1);
+    \node[anchor=west] at (6.2,-\b-0.5) {band \b: \code{WAIT} line $8\cdot\b - 1$, 14 \code{MOVE}s to \code{COLOR01}--\code{COLOR14}};
+  }
+  \node[anchor=west] at (6.2,-6.5) {\dots\ 32 bands};
+  \draw[thick] (-0.2,0) -- (-0.2,-6);
+  \node[rotate=90] at (-0.5,-3) {screen};
+\end{tikzpicture}
+\caption{The copper reloads 14 colours before every eighth line.}
+\end{figure}
+
+\code{support/mkpond_ecs.py} picks each band's 14 colours by k-means over that
+band's pixels, with the half-brite twins tied in (a pixel that matches a
+half picks the full colour for the update), seeding each band from the one
+above so that open water does not stripe. It then Floyd--Steinberg dithers
+row by row against the 64 colours that row will really show, and places the
+caustic and glint pixels afterwards.
+
+The half-brite plane does all the shading: a shadow is plane~5 set beneath a
+koi, a koi's flanks get a half-brite rim, and a deep koi is half-brite all
+over. Every koi colour sits in 16--31, so for any koi pixel plane~4 is set
+and plane~5 is clear.
+
+\subsection{Koi drawn by the blitter}
+
+A frame restores the garden over last frame's rectangles from a chip RAM copy
+(one A$\rightarrow$D blit a plane), then draws each koi, deepest first.
+
+\paragraph{Filling a polygon.} Each edge goes into a clear one-plane mask as a
+blitter line in exclusive-or mode with one dot per row, drawn top to bottom;
+a descending fill blit then fills between the dots along every row. Before
+each line the CPU flips the line's top pixel, so the line's first dot cancels
+it: where one edge ends and the next carries on downward, the row toggles
+once, while peaks and valleys toggle zero or two times, as they should.
+
+\begin{lstlisting}
+/* octant (SUD, SUL, AUL) for a line drawn downward */
+con1 = LINEMODE | ONEDOT;
+if (dx < 0) { dx = -dx; con1 |= 0x08; }            /* y major, left */
+if (dx >= dy) {                                     /* x major */
+    swap(dx, dy);
+    con1 = (con1 & 0x08 ? 0x14 : 0x10) | LINEMODE | ONEDOT;
+}
+err = 4 * dx - 2 * dy;                              /* dx short, dy long */
+if (err < 0) con1 |= SIGNFLAG;
+*top ^= 0x80 >> (x0 & 7);                           /* cancel the top dot */
+bltcon0 = (x0 & 15) << 12 | SRCA | SRCC | DEST | 0x4a;   /* (A&B)^C */
+bltcon1 = con1;  bltbmod = 4 * dx;  bltamod = 4 * (dx - dy);
+bltaptl = err;   bltcpt = bltdpt = word at (x0, y0);
+bltsize = (dy + 1) << 6 | 2;
+\end{lstlisting}
+
+Overlapping polygons would cancel in a shared fill, so only shapes that keep
+apart share one. Polygons that leave the screen are clipped first
+(Sutherland--Hodgman), since nothing else stops the blitter.
+
+\paragraph{Stamping.} A mask is stamped into the six bitplanes one blit a
+plane, with A the mask, B the above-water mask and C the plane:
+\[
+  D = C \lor (A \land \lnot B)\ \ (\text{minterm }\mathtt{BA})
+  \qquad\text{or}\qquad
+  D = C \land \lnot(A \land \lnot B)\ \ (\text{minterm }\mathtt{8A}),
+\]
+setting or clearing that plane's bit of the colour wherever the mask is set
+and nothing stands above the water.
+
+\paragraph{A koi, step by step.}
+\begin{enumerate}
+\item The body outline (every other rib, the snout and the tail fan) is
+  filled into the \emph{body} mask.
+\item That mask, shifted right and down by the shadow offset in one blit
+  (the barrel shifter handles the bit offset), sets plane~5 on the floor: the
+  shadow. A koi passing over another shades it.
+\item The pectoral fins (five corners each: a fin's middle root lies on the
+  line between the others) are filled into a second mask, stippled by two
+  blits that AND even rows with \code{0x5555} and odd rows with \code{0xAAAA},
+  and stamped in the fin colour; then the body mask is stamped in the base
+  colour.
+\item The pattern. Each koi's patches are kept in body space as \emph{rib
+  stations} (ribs and the points halfway between them) and a position across
+  the body. Each frame a patch is mapped through its station with two
+  multiplies a corner, filled, ANDed with the body mask and stamped, in
+  planes 0--3 only. A run of same-colour patches that keep apart in body
+  space shares one fill and one stamp, and spots a few pixels across have
+  four corners instead of six.
+\item The rim. The body mask is worn back by two pixels (three deeper down) by
+  two blits: one ANDs it with itself moved up and down, the next, in place,
+  with itself moved left and right (reading each word before it is written).
+  The body less that sets plane~5: a half-brite edge.
+\item The eyes are two pixels.
+\end{enumerate}
+Floating leaves, petals and pellets, ripples and the dragonflies' shadows are
+plotted by the CPU; text goes through \code{Text()}.
+
+\subsection{Living with Kickstart 1.3}
+
+Several calls that are cheap enough on Kickstart 3 turned out to cost a large
+part of a frame on 1.3, and are done by hand:
+\begin{description}
+\item[The shimmer.] \code{SetRGB4} rebuilds every copper list. The light task
+  instead finds the copper's \code{MOVE}s to the animated colour registers and
+  rewrites their values in place, scanning again whenever the display has
+  been rebuilt.
+\item[Double buffering.] \code{ScrollVPort} rebuilds the whole sliced list
+  (about 27\,ms). The painter rewrites the values of the bitplane pointer
+  \code{MOVE}s instead (under 1\,ms), checking each is still the register it
+  expects; the system rebuilds from \code{RasInfo}, which always names the
+  buffer on show.
+\item[Sprites.] \code{MoveSprite} and \code{ChangeSprite} every frame took 17\%
+  of the CPU. Each sprite now has one chip buffer whose image rows and
+  position words the light task writes itself, from where \code{MoveSprite}
+  put the sprite at 0,0 once. A rebuilt display forgets the sprite pointers,
+  so the buffers are handed over again whenever the copper list changes.
+\item[Chip RAM.] The garden, the above-water mask and the sounds must be in
+  chip RAM for the blitter and Paula. The linker drops the chip flag from
+  \code{__chip} data, so \code{support/chiphunk.py} sets it in the hunk header
+  after linking, and LoadSeg puts them there directly.
+\item[The keyboard.] At boot the shell keeps the keyboard; the window
+  activates itself.
+\end{description}
+
+\subsection{The 68000}
+
+A 32-bit multiply or divide is a library call costing hundreds of cycles, and
+gcc reaches for one whenever it loses track of a value being 16 bits. The
+shared code therefore spells out its arithmetic:
+
+\begin{lstlisting}
+#define MULS16(a, b)  /* one muls.w: 16 x 16 -> 32 */
+#define DIVS16(a, b)  /* one divs.w, quotient truncated */
+#define UDIV16(a, b)  /* one divu.w */
+#define UMOD16(a, b)  /* divu.w, the remainder */
+#define RND(n)  ((WORD)(((ULONG)(UWORD)rnd() * (UWORD)(n)) >> 16))
+\end{lstlisting}
+
+The simulation steps every fourth frame. Speeds, turns, easing factors and
+timers all scale by \code{SIM_DT}, so the pond behaves the same at either
+rate; a random walk's steps grow by $\sqrt{\text{SIM\_DT}}$. The dragonflies
+glide between steps in the light task. The sounds and the dragonfly sprite
+images are made on the build machine by \code{host/mkecsdata.c} (a 68000 took
+minutes over the sounds alone).
+
+%======================================================================
+\section{Measurements}
+
+\subsection{Tools}
+
+\begin{description}
+\item[\code{KoiPondECS STATS n}] runs for $n$ seconds and reports frames,
+  simulation steps, and the time each task spent.
+\item[\code{KoiPondECS PROF}] runs the simulation and the painter in turn, flat
+  out, with 3, 6 and 9 koi, timing each stage against the beam (a PAL line is
+  64\,\textmu s). \code{host/a500prof.sh} boots a floppy that runs either on
+  a real-speed A500 in Amiberry and collects the output.
+\item[\code{host/bench}] runs the simulation and the koi drawing on a
+  cycle-counted 68000 (Musashi, through \code{machine68k}) with the custom
+  chip registers pointed at RAM. It counts cycles per call, and with
+  \code{PROFILE} histograms the program counter by function and instruction.
+  It counts CPU cycles only: a real A500 adds waits for the chip bus, more
+  with six bitplanes on show.
+\end{description}
+
+\subsection{Getting the A500 to six frames a second}
+
+All figures for three koi on a real-speed A500 (68000, Kickstart 1.3, 512\,K
+chip and 512\,K slow RAM).
+
+\begin{table}[h]
+\centering
+\begin{tabularx}{\linewidth}{Xr}
+\toprule
+Change & Result \\
+\midrule
+First working version: CPU scan fill, 50\,Hz simulation & 3.1 fps, simulation starved (3 of 50 steps a second) \\
+Sounds and sprites prebuilt, 16-bit maths, 12.5\,Hz simulation & simulation keeps time \\
+\code{graphics.library} area fill (\code{AreaEnd} took 9\,ms a polygon) & 448\,ms a frame (PROF) \\
+Own blitter line and fill & 234\,ms \\
+Shadow from the body mask, copper-list flip, fewer edges & 184\,ms \\
+Rim by erosion, every other rib & 160\,ms \\
+\midrule
+In normal running (STATS 60) & 5.3 fps \\
+Direct sprite writes (the light task fell from 171 to 82\,ms a second) & 5.4 fps \\
+Leaner line and stamp setup, shared patch fills, four-corner spots & 6.0 fps, 12.4 steps a second \\
+\bottomrule
+\end{tabularx}
+\caption{The main steps, in order.}
+\end{table}
+
+On the 68000 bench, one step of the simulation with three koi costs about
+61{,}000 cycles, building three poses about 115{,}000, and drawing three koi
+about 420{,}000 cycles of CPU work, half of it setting up blitter lines. The
+blitter itself is idle much of the time: on an A500 the pond is bound by the
+CPU, and every remaining cost is spread thin.
+
+The AGA version, by comparison, draws nine koi at about 11 frames a second
+on a cycle-exact 14\,MHz 68030 with fast RAM, and at the 50\,Hz cap in
+Amiberry at full speed.
+
+\subsection{Memory}
+
+The ECS version needs about 420\,K: 64\,K of code, 24\,K of data, 142\,K of chip
+data (the garden's six planes, the above-water mask and 70\,K of sound), two
+six-plane display buffers (123\,K), two scratch masks (20\,K), and stacks,
+snapshots and copper lists. A 512\,K A500 has only about 230\,K free at a 1.3
+Shell, so the version wants the usual 512\,K trapdoor expansion, or an A500+,
+A600 or A2000.
+
+%======================================================================
+\section{Building and running}
+
+\begin{lstlisting}[language=bash]
+make            # build/KoiPond (AGA) and its icon
+make ecs        # build/KoiPondECS and its icon, in Workbench 1.3 colours
+make adf        # build/KoiPond.adf: a bootable floppy with both
+make doc        # docs/koipond.pdf: this document
+make preview    # run the AGA pond natively; frames in build/frames
+make test       # c2p check, and a run that fails if a dirty tile is missed
+\end{lstlisting}
+
+It needs bebbo's \code{m68k-amigaos-gcc}, Python~3 with numpy and Pillow, and
+amitools' \code{xdftool} for the floppy. The floppy is OFS so that
+Kickstart~1.3 can boot it; its startup runs \code{KoiPondECS AUTO}, which
+hands over to the AGA version on a machine with Kickstart~3 and the AGA Lisa
+chip. \code{run-amiberry.sh} and \code{run-amiberry-a500.sh} boot an A1200
+with Workbench~3.1 and an A500 with Workbench~1.3 in Amiberry.
+
+\paragraph{Keys.} Click the water to scatter food; 0--9 set how many koi
+(they come and go by the stream); S turns the sound off and on; I shows the
+credit line; H the keys; Esc, Q or the right button leave.
+
+\vfill
+\noindent\textcolor{note}{\small Koi Pond Amiga by Diller 2026. Released under the
+GNU General Public License, version 3.}
+
+\end{document}

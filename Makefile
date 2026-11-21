@@ -8,6 +8,7 @@
 #   make preview    run the pond on this machine; frames in build/frames
 #   make sounds     the synthesised sounds as WAV files in build/sounds
 #   make test       c2p and renderer checks on this machine
+#   make doc        docs/koipond.pdf, how both versions work (pdflatex)
 
 PROGRAM := KoiPond
 CC      := m68k-amigaos-gcc
@@ -119,7 +120,13 @@ test: build/host/c2ptest build/host/preview
 	@mkdir -p build/frames
 	build/host/preview build/frames 2000 100000
 
-clean:
-	rm -rf build
+doc: docs/koipond.pdf
 
-.PHONY: all adf ecs preview sounds test clean
+docs/koipond.pdf: docs/koipond.tex docs/img/aga.png docs/img/ecs.png
+	cd docs && pdflatex -interaction=nonstopmode -halt-on-error koipond.tex >/dev/null && \
+	  pdflatex -interaction=nonstopmode -halt-on-error koipond.tex >/dev/null
+
+clean:
+	rm -rf build docs/koipond.aux docs/koipond.log docs/koipond.out docs/koipond.toc
+
+.PHONY: all adf ecs doc preview sounds test clean

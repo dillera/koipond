@@ -1,7 +1,8 @@
 # Koi Pond
 
 An ambient Amiga program: a Japanese garden's koi pond at midday, seen from
-directly above, full screen in 256 colours. There is nothing to do. The koi
+directly above, full screen: in 256 colours on an AGA Amiga, or in 64 on
+an A500 with Kickstart 1.3. There is nothing to do. The koi
 swim, leaves drift down from the maple, dragonflies hover and dip, the
 bamboo spout drips, and now and then a bush warbler sings.
 
@@ -60,7 +61,9 @@ Workbench icons or from a Shell, and the floppy starts the right one.
 
 ## How it works
 
-[docs/how-it-works.md](docs/how-it-works.md) goes through it all, the koi's
+[docs/koipond.pdf](docs/koipond.pdf) explains both versions in full (its
+LaTeX source is `docs/koipond.tex`; `make doc` builds it), and
+[docs/how-it-works.md](docs/how-it-works.md) is a shorter tour, the koi's
 animation in particular. In short, five Exec tasks share the work:
 
 | Task | Priority | Job |
@@ -147,6 +150,7 @@ and Pillow.
 make            # build/KoiPond and build/KoiPond.info
 make ecs        # build/KoiPondECS and its icon (1.3 colours)
 make adf        # build/KoiPond.adf: a bootable floppy with both
+make doc        # docs/koipond.pdf from docs/koipond.tex
 make preview    # run the pond on this machine; PPM frames in build/frames
 make test       # c2p check, and a run that fails if a dirty tile is missed
 ```
