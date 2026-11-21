@@ -15,6 +15,9 @@
 #include <clib/alib_protos.h>
 #include "koi.h"
 #include "synth.h"
+#ifdef KOI_ECS
+#include "ecs/compat13.h"
+#endif
 
 enum {
     S_DRIP0, S_DRIP1, S_DRIP2, S_LAP0, S_LAP1, S_TOCK, S_WARBLER, S_SPARROW, S_PLOP, S_N

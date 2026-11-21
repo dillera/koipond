@@ -227,7 +227,13 @@ static void gen_koi(int i, int variety, ULONG s)
     int metallic = variety == YAMABUKI || variety == PLATINUM || variety == KUJAKU;
     int headred = RND(10) < 7, thresh = 118 + RND(30);
 
-    for (v = 0; v < TEX_V; v++) {
+#ifdef KOI_ECS
+    /* the ECS build paints koi with its own patches (draw_ecs.c) */
+    v = TEX_V;
+#else
+    v = 0;
+#endif
+    for (; v < TEX_V; v++) {
         for (u = 0; u < TEX_U; u++) {
             int t = v * 2 - 15, at = t < 0 ? -t : t;
             int shade = shade_v[v], pig = PIG_WHITE;
@@ -750,6 +756,11 @@ void sim_set_count(int n)
     for (i = n; i < nkoi; i++)
         koi[i].state = K_AWAY;
     wantKoi = n;
+}
+
+int sim_variety(int i)
+{
+    return koi[i].variety;
 }
 
 void sim_census(int *home, int *coming, int *going)

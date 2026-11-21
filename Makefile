@@ -4,6 +4,7 @@
 #
 #   make            build/KoiPond + KoiPond.info
 #   make adf        build/KoiPond.adf, a bootable floppy to share
+#   make ecs        build/KoiPondECS: the OCS/ECS version (A500, Kickstart 1.3+)
 #   make preview    run the pond on this machine; frames in build/frames
 #   make sounds     the synthesised sounds as WAV files in build/sounds
 #   make test       c2p and renderer checks on this machine
@@ -51,6 +52,34 @@ build/KoiPond.adf: build/$(PROGRAM) build/$(PROGRAM).info support/mkadf.sh \
                    support/startup-sequence support/disk-readme.txt art/readme.png support/mkicon.py
 	support/mkadf.sh $@
 
+# ---- OCS/ECS: 68000, Kickstart 1.3, sliced Extra Half-Brite
+ECS_CFLAGS := -std=gnu99 -Wall -Wno-missing-braces -O2 -m68000 -msoft-float \
+              -fomit-frame-pointer -mcrt=nix13 -DKOI_ECS -Isrc -Isrc/ecs
+ECS_SRCS := src/sim.c src/fixmath.c src/dragon.c src/synth.c src/sound.c \
+            src/ecs/main_ecs.c src/ecs/draw_ecs.c
+ECS_OBJS := $(ECS_SRCS:src/%.c=build/obj-ecs/%.o) build/obj-ecs/gen/pond_ecs_data.o
+ECS_GEN  := build/gen/pond_ecs_data.c
+
+ecs: build/KoiPondECS build/KoiPondECS.info
+
+build/KoiPondECS: $(ECS_OBJS)
+	$(CC) -o $@ $(ECS_OBJS) -m68000 -msoft-float -mcrt=nix13
+
+build/obj-ecs/%.o: src/%.c $(HEADERS) $(wildcard src/ecs/*.h)
+	@mkdir -p $(dir $@)
+	$(CC) $(ECS_CFLAGS) -c -o $@ $<
+
+build/obj-ecs/gen/%.o: build/gen/%.c src/ecs/pond_ecs.h
+	@mkdir -p $(dir $@)
+	$(CC) $(ECS_CFLAGS) -c -o $@ $<
+
+$(ECS_GEN): support/mkpond.py support/mkpond_ecs.py
+	@mkdir -p $(dir $@)
+	python3 support/mkpond.py --ecs $@ build/garden-ecs.png
+
+build/KoiPondECS.info: art/icon.png support/mkicon.py
+	python3 support/mkicon.py art/icon.png $@
+
 build/host/preview: host/preview.c $(CORE) $(GEN) $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ host/preview.c $(filter-out src/c2p.c,$(CORE)) $(GEN)
@@ -80,4 +109,4 @@ test: build/host/c2ptest build/host/preview
 clean:
 	rm -rf build
 
-.PHONY: all adf preview sounds test clean
+.PHONY: all adf ecs preview sounds test clean

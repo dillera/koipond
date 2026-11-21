@@ -85,6 +85,7 @@ void sim_feed(WORD x, WORD y);          /* pixel coordinates */
 void sim_set_count(int n);              /* fewer koi for slow machines, at once */
 void sim_want(int n);                   /* koi come and go by the stream */
 void sim_census(int *home, int *coming, int *going);
+int sim_variety(int i);                 /* 0 kohaku .. 8 kujaku */
 extern UBYTE koi_tex[MAX_KOI][TEX_V * TEX_U];
 extern UBYTE koi_fins[MAX_KOI][4];     /* lut_fin rows: pectoral membrane, ray; tail membrane, ray */
 extern UBYTE float_tex[4][8 * 8];
