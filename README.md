@@ -13,6 +13,9 @@ http://fujinet.diller.org/DISK-IMAGES/AMIGA/KoiPond.adf
 It is also available via TNFS at that same location if you are using a Fujinet on your Amiga.
 
 
+<img width="710" height="582" alt="screenshot- 35" src="https://github.com/user-attachments/assets/8c8bb0ce-22c7-4d36-82dc-68f810f74aef" />
+
+
 This is version 1.0, of 22 November 2026.
 
 | Key | |
