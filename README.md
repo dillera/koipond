@@ -63,7 +63,7 @@ KoiPondECS instead; on Kickstart 1.3, start KoiPondECS.
   the drop you hear), sometimes two together; little waves lap the stones
   now and then, and a few tiny drips tinkle. Koi plop at the surface where
   they rise. Beyond the frame a shishi-odoshi knocks, a bush warbler sings
-  and sparrows chirp. Each sound plays at a slightly different pitch every
+  every few minutes and sparrows chirp now and then. Each sound plays at a slightly different pitch every
   time, on the side where it happens.
 
 ## How it works

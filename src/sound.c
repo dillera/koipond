@@ -168,7 +168,7 @@ void sound_task(void)
     struct MsgPort *port = NULL;
     struct IOAudio *alloc = NULL;
     BOOL open = FALSE;
-    LONG tock = 50 * 25, warbler = 50 * 12, sparrow = 50 * 6, lap = 50 * 4, tinkle = 50 * 14;
+    LONG tock = 50 * 25, warbler = 50 * 60, sparrow = 50 * 25, lap = 50 * 4, tinkle = 50 * 14;
     int ch, tinkles = 0, tinkleX = 0;
 
     /* synthesise sharing time with the painter (it never idles on a slow
@@ -239,12 +239,13 @@ void sound_task(void)
             tock = 50 * 45 + srand32() % (50 * 50);
             play(anywhere(), S_TOCK, 34, 3);
         }
+        /* the birds now and then, not so often that they grow tiresome */
         if (--warbler <= 0) {
-            warbler = 50 * 25 + srand32() % (50 * 50);
+            warbler = 50 * 120 + srand32() % (50 * 240);
             play(anywhere(), S_WARBLER, 18 + (srand32() & 7), 3);
         }
         if (--sparrow <= 0) {
-            sparrow = 50 * 8 + srand32() % (50 * 20);
+            sparrow = 50 * 45 + srand32() % (50 * 90);
             play(anywhere(), S_SPARROW, 10 + (srand32() & 7), 8);
         }
     }
