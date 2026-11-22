@@ -128,6 +128,8 @@ extern const TextImg *volatile scene_text[3];   /* info line, brief note, help *
 
 /* about.c: the info panel's lines (credits, Kickstart, Workbench, build) */
 #define ABOUT_LINES 4
+#define KOI_VERSION "1.0"
+#define KOI_DATE    "22.11.2026"        /* the release's, as the Version command shows it */
 void about_lines(char line[ABOUT_LINES][40]);
 
 /* c2p.c */

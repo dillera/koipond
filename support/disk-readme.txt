@@ -1,5 +1,5 @@
-Koi Pond
-========
+Koi Pond 1.0
+============
 
 A koi pond in a Japanese garden at midday, seen from above. Nothing to
 achieve here, just a place to rest your eyes. There are two versions:
@@ -13,15 +13,16 @@ achieve here, just a place to rest your eyes. There are two versions:
 Boot from this disk and it starts the right one for your machine, or
 double-click either icon from Workbench: KoiPond starts KoiPondECS on
 a machine without AGA. (On Kickstart 1.3, double-click KoiPondECS.) Both are smoother with an
-accelerator, and start with fewer koi on a slow machine.
+accelerator. KoiPond starts with four koi, KoiPondECS with three.
 
 Keys
 ----
 
   click     scatter food on the water
   0 - 9     how many koi (they come and go by the stream under the bridge)
+  Ctrl 1-4  how many dragonflies
   S         sound on or off
-  I         app information: credits, Kickstart, Workbench, build
+  I         app information: credits, Kickstart, Workbench, version
   H         help
   Esc       leave (right mouse button or Q too)
 

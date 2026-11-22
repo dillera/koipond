@@ -53,7 +53,7 @@ $(GEN): support/mkpond.py
 # changes, so an unchanged tree doesn't relink
 build/gen/build.c: FORCE
 	@mkdir -p $(dir $@)
-	@v=$$(git describe --always --dirty 2>/dev/null || echo unknown); \
+	@v=$$(git describe --always --dirty --exclude='*' 2>/dev/null || echo unknown); \
 	 d=$$(git log -1 --format=%cs 2>/dev/null); \
 	 printf 'const char koi_build[] = "%s%s";\n' "$$v" "$${d:+ ($$d)}" > $@.new; \
 	 if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi

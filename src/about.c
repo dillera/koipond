@@ -1,5 +1,5 @@
 /* The info panel (I): who made it, the Kickstart and Workbench it is
- * running on, and the commit this build was made from. */
+ * running on, and the version and commit this build was made from. */
 #include <stdio.h>
 #include <exec/execbase.h>
 #include <dos/dosextens.h>
@@ -8,6 +8,14 @@
 
 extern struct ExecBase *SysBase;
 extern const char koi_build[];          /* build/gen/build.c, from git */
+
+/* for the Shell's Version command */
+static const char verstag[] __attribute__((used)) =
+#ifdef KOI_ECS
+    "$VER: KoiPondECS " KOI_VERSION " (" KOI_DATE ")";
+#else
+    "$VER: KoiPond " KOI_VERSION " (" KOI_DATE ")";
+#endif
 
 /* the release a version number stands for, as people know it */
 static const char *release(UWORD v, UWORD r)
@@ -55,5 +63,5 @@ void about_lines(char line[ABOUT_LINES][40])
     } else {
         sprintf(line[2], "No Workbench loaded");
     }
-    sprintf(line[3], "App version %.26s", koi_build);
+    sprintf(line[3], "Version %s, build %.20s", KOI_VERSION, koi_build);
 }

@@ -40,8 +40,6 @@ extern struct ExecBase *SysBase;
 extern struct Custom custom;
 void sound_task(void);
 
-static const char version[] __attribute__((used)) = "$VER: KoiPondECS 1.0 (21.11.2026)";
-
 static struct Screen *scr;
 static struct Window *win;
 static struct BitMap bm[2];

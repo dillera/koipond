@@ -6,13 +6,15 @@ an A500 with Kickstart 1.3. There is nothing to do. The koi
 swim, leaves drift down from the maple, dragonflies hover and dip, the
 bamboo spout drips, and now and then a bush warbler sings.
 
+This is version 1.0, of 22 November 2026.
+
 | Key | |
 | --- | --- |
 | click the water | scatter food |
 | 0 to 9 | how many koi: they leave, or arrive, one at a time by the stream under the bridge (a note shows the number) |
 | Ctrl+1 to Ctrl+4 | how many dragonflies: the extra ones fly off the screen, or new ones fly in |
 | S | sound off and on |
-| I | app information: the credit line, the Kickstart and Workbench versions, and the commit it was built from |
+| I | app information: the credit line, the Kickstart and Workbench versions, and this version and the commit it was built from |
 | H | show or hide the keys (Esc closes it too) |
 | Esc, Q, right button | leave |
 

@@ -40,8 +40,6 @@ struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Device *TimerBase;
 
-static const char version[] __attribute__((used)) = "$VER: KoiPond 1.0 (21.11.2026)";
-
 static struct Screen *scr;
 static struct Window *win;
 static struct ScreenBuffer *sb[2];
