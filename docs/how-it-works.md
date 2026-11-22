@@ -106,15 +106,15 @@ where `slow = 200 - speed` (0 to 200), `base = 4200 + slow * 34` and `paddle = 7
 `koi_step` sums a steering request, `want`, in binary angle per tick:
 
 - **Wander:** a random walk that decays 1/64 a tick and is clamped to ±380.
-- **Roaming goal:** every 300 to 899 ticks, the koi picks whichever of 24 open spots is furthest from the other koi.
-- **Banks:** the field is read at the head and `13 + speed / 32` px ahead. Below 24 (14 at the head), the koi steers up its gradient, damps its other wishes by `f / 24`, and slows near the edge.
+- **Roaming goal:** every 300 to 899 ticks, the koi picks whichever of 24 open spots is furthest from the other koi. The stream under the bridge doesn't count: it leads off the screen.
+- **Banks:** the field is read at the head and `13 + speed / 32` px ahead. Below 24 (14 at the head), the koi steers up its gradient, damps its other wishes by `f / 24`, and slows near the edge. Head on to a bank, the way out would flip side to side from tick to tick and cancel, so the koi keeps turning the way it already is. Off the screen the field keeps falling, so its slope still points back in.
 - **Giving way:** joints 0, 4 and 8 of a koi close ahead push the koi aside and slow it, more weakly (14, not 40) when their depths differ by 80 or more, so one can pass over.
 - **Following:** one koi in three leans 1/24 toward the heading of a koi ahead within 70 px.
 - **Turn limit:** `turn` eases 1/8 a tick toward `want`, clamped to `110 + speed * 2`, with more allowed hard against a bank or on the stream.
 - **Pace:** when `mood` runs out, the koi glides (45%, cruise 36 to 75), swims (49%, 90 to 159) or bursts (6%, 230 to 309, for 35 to 64 ticks), and `speed` eases there at 1/24 a tick.
 - **Surface:** now and then `depthGoal` becomes 0. A koi that gets there noses the surface for 90 to 229 ticks, with ripples and sometimes a plop.
 - **Feeding:** a click drops 5 to 7 pellets and makes every koi hungry. A hungry koi picks the nearest floating pellet within 170 px, rises 3 a tick, and eats it within 3 px of its nose once shallower than 50.
-- **The stream:** `traffic` moves one koi at a time along four waypoints under the bridge (`K_IN`, `K_OUT`). The koi nearest the stream leaves, or one arrives from off the right edge. A waypoint counts as passed once the koi is level with it. Travellers ignore food and each other.
+- **The stream:** `traffic` moves one koi at a time along four waypoints under the bridge (`K_IN`, `K_OUT`). The koi nearest the stream leaves, or one arrives from off the right edge. A waypoint counts as passed once the koi is level with it. Travellers ignore food and each other. A koi that strays down the stream as far as the third waypoint turns back up it as an arriving one does, so the pond keeps its count.
 
 ## Everything else
 
@@ -123,7 +123,7 @@ where `slow = 200 - speed` (0 to 200), `base = 4200 + slow * 34` and `paddle = 7
 - **Leaves, petals, pellets** (`src/sim.c:floats_step`): they fall with sway and spin, ripple on landing, then circle the pond at about 0.04 px a tick. A falling leaf is drawn larger, over a shadow quad.
 - **Dragonflies** (`src/dragon.c`): they dart, hover, dip and perch. Each is a body sprite (2 or 3) over a wing sprite (6 or 7), with 16 headings and 3 wing frames. The sprite colour base is 32, so their colours come from the koi ramps.
 - **Sound** (`src/synth.c`, `src/sound.c`): synthesised at startup on AGA, or on the build machine for ECS (`host/mkecsdata.c`), and played on Paula's four channels, on the side where things happen, at slightly varied pitch. Keys are listed in the README.
-- **Slow machines:** `paint_task` times frames 3 to 15 of the fade-in. Above 90 ms a frame it keeps six koi, above 60 ms seven (`sim_set_count` sends the rest away at once).
+- **How many:** the AGA version starts with four koi and the ECS version with three (`sim_set_count`). STATS keeps all nine on AGA.
 - **NTSC**: the simulation counts vertical blanks, so on an NTSC machine (60 a second) the pond runs a fifth faster.
 
 ## The OCS/ECS version

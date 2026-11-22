@@ -277,10 +277,10 @@ Each step sums a steering request in binary angle:
 \begin{itemize}
 \item \textbf{wander}: a random walk that decays $1/64$ a tick;
 \item \textbf{a roaming goal}: every few hundred ticks the koi picks whichever
-  of 24 open spots is furthest from the others;
+  of 24 open spots is furthest from the others, never in the stream;
 \item \textbf{banks}: a distance field (80$\times$64 cells of 4 pixels) read at
   the head and ahead of it; near a bank the koi steers up its gradient and
-  slows;
+  slows, and head on to one it keeps turning the way it already is;
 \item \textbf{giving way} to koi ahead, unless at different depths, when one
   passes over the other; \textbf{loose following};
 \item \textbf{pace}: gliding, swimming or a short burst, chosen by mood;
@@ -291,7 +291,9 @@ Each step sums a steering request in binary angle:
 The turn eases toward the request and is limited by speed, so a koi cannot
 turn tighter than about a third of its length. The number keys set how many
 koi there should be; one at a time, a koi leaves along the stream under the
-bridge, or arrives from off the edge, following four waypoints.
+bridge, or arrives from off the edge, following four waypoints. A koi that
+strays down the stream turns back up it as a newcomer does. The AGA version
+starts with four koi and the ECS version with three.
 
 %======================================================================
 \section{The garden}

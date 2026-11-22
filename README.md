@@ -102,9 +102,8 @@ Measured in Amiberry with `KoiPond STATS` (fixed seed, nine koi):
 | A1200, 68030 at 14 MHz, cycle-exact, 8 MB fast RAM | about 11 |
 | Amiberry at full speed (not cycle-exact) | 49 (the 50 Hz cap) |
 
-On a machine as slow as the first, the painter notices during the
-fade-in and lets two or three koi go. A stock A1200 with no fast RAM will
-be slower still.
+It starts with four koi, so it runs faster than this; 0 to 9 change
+that. A stock A1200 with no fast RAM will be slower.
 
 ## The OCS/ECS version
 

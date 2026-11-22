@@ -193,8 +193,7 @@ static void sim_task(void)
 static void paint_task(void)
 {
     struct MsgPort *safe = CreateMsgPort();
-    int cur = 1, full = 0, timed = 0;
-    ULONG tstart = 0;
+    int cur = 1, full = 0;
     BOOL canDraw = TRUE;
 
     if (safe) {
@@ -239,19 +238,6 @@ static void paint_task(void)
             if (TimerBase)
                 c2pTime += eclock() - t0;
             frames++;
-        }
-        /* while the pond fades in, see how fast this machine paints it,
-         * and if it struggles let a few koi go before anyone notices */
-        if (TimerBase && !stats && ++timed <= 15) {
-            if (timed == 3)
-                tstart = eclock();
-            else if (timed == 15 && efreq) {
-                ULONG ms = (eclock() - tstart) / (efreq / 1000) / 12;
-                if (ms > 90)
-                    sim_set_count(6);
-                else if (ms > 60)
-                    sim_set_count(7);
-            }
         }
         ObtainSemaphore(&displayLock);
         if (ChangeScreenBuffer(scr, sb[cur])) {
@@ -613,6 +599,8 @@ int koi_main(int argc, char **argv)
         DateStamp(&ds);
         /* STATS runs the same pond every time, so runs compare */
         sim_init(stats ? 1234 : (ULONG)ds.ds_Tick * 7919 + ds.ds_Minute);
+        /* four koi; STATS keeps all nine, as the README's figures were measured */
+        sim_set_count(stats ? MAX_KOI : 4);
     }
     scene_init(frame, above);
     if (!open_display()) {

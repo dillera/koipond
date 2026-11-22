@@ -83,13 +83,15 @@ static volatile UBYTE feedHead, feedTail;
 
 /* ------------------------------------------------------------ field */
 
+/* off the screen the bank carries on, so its slope still points back in */
 static int field_cell(int cx, int cy)
 {
-    if (cx < 0) cx = 0;
-    if (cx >= FIELD_W) cx = FIELD_W - 1;
-    if (cy < 0) cy = 0;
-    if (cy >= FIELD_H) cy = FIELD_H - 1;
-    return swim_field[cy][cx];
+    int out = 0;
+    if (cx < 0) out -= cx, cx = 0;
+    if (cx >= FIELD_W) out += cx - (FIELD_W - 1), cx = FIELD_W - 1;
+    if (cy < 0) out -= cy, cy = 0;
+    if (cy >= FIELD_H) out += cy - (FIELD_H - 1), cy = FIELD_H - 1;
+    return swim_field[cy][cx] - out * FIELD;
 }
 
 static int field_at(LONG x, LONG y)     /* 1/256 px */
@@ -426,6 +428,13 @@ static void koi_step(int idx)
     int fa, fh, j, i;
     BOOL leader = UMOD16(idx, 3) == 0;
 
+    /* one that has strayed down the stream to the screen's edge comes
+     * back up it as a newcomer does */
+    if (k->state == K_HOME && hx > ((LONG)route[2][0] << 8)) {
+        k->state = K_IN;
+        k->wp = 2;
+    }
+
     /* on the stream: follow its middle from point to point */
     if (k->state != K_HOME) {
         int w = k->wp;
@@ -465,6 +474,10 @@ static void koi_step(int idx)
             WORD f = fa < fh ? fa : fh;
             WORD diff = (WORD)(field_away(ax, ay) - k->heading);
             LONG push = (LONG)(24 - f) * 46;
+            /* head on, the way out flips side to side from tick to tick
+             * and the pushes cancel: keep turning the way it already is */
+            if (diff > 27000 || diff < -27000)
+                diff = k->turn < 0 ? -27000 : 27000;
             if (push < 0)
                 push = 0;
             /* want is no more than a steer to the next waypoint here */
@@ -524,6 +537,8 @@ static void koi_step(int idx)
             LONG near = 0x7fffffff;
             if (field_at(x, y) < 22)
                 continue;
+            if (x > ((LONG)route[0][0] << 8) && y > ((LONG)(route[0][1] - 8) << 8))
+                continue;       /* the stream under the bridge leads off the screen */
             for (j = 0; j < nkoi; j++) {
                 WORD dx = (WORD)((koi[j].x[0] - x) >> 8), dy = (WORD)((koi[j].y[0] - y) >> 8);
                 LONG d2 = MULS16(dx, dx) + MULS16(dy, dy);
