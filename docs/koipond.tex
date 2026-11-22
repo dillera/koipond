@@ -598,7 +598,10 @@ It needs bebbo's \code{m68k-amigaos-gcc}, Python~3 with numpy and Pillow, and
 amitools' \code{xdftool} for the floppy. The floppy is OFS so that
 Kickstart~1.3 can boot it; its startup runs \code{KoiPondECS AUTO}, which
 hands over to the AGA version on a machine with Kickstart~3 and the AGA Lisa
-chip. \code{run-amiberry.sh} and \code{run-amiberry-a500.sh} boot an A1200
+chip. The other way round, \code{KoiPond}'s first code (\code{launch.c}) is
+built for the 68000 and linked with libnix's 68000 startup, so on a machine
+without AGA it gets far enough to start \code{KoiPondECS} on its own and quit,
+leaving it the memory. \code{run-amiberry.sh} and \code{run-amiberry-a500.sh} boot an A1200
 with Workbench~3.1 and an A500 with Workbench~1.3 in Amiberry.
 
 \paragraph{Keys.} Click the water to scatter food; 0--9 set how many koi

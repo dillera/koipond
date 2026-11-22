@@ -11,7 +11,8 @@ achieve here, just a place to rest your eyes. There are two versions:
               by the copper every eight lines.
 
 Boot from this disk and it starts the right one for your machine, or
-double-click either icon from Workbench. Both are smoother with an
+double-click either icon from Workbench: KoiPond starts KoiPondECS on
+a machine without AGA. (On Kickstart 1.3, double-click KoiPondECS.) Both are smoother with an
 accelerator, and start with fewer koi on a slow machine.
 
 Keys

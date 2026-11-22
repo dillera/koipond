@@ -14,10 +14,12 @@ PROGRAM := KoiPond
 CC      := m68k-amigaos-gcc
 CFLAGS  := -std=gnu99 -Wall -Wno-missing-braces -O2 -m68020 -mtune=68030 \
            -msoft-float -fomit-frame-pointer -mcrt=nix20 -Isrc
-LDFLAGS := -m68020 -msoft-float -mcrt=nix20
+# libnix for the 68000, whose startup doesn't quit on a 68000 as the
+# 68020 one does: launch.c then hands over to KoiPondECS there
+LDFLAGS := -m68000 -msoft-float -mcrt=nix20
 
 CORE := src/sim.c src/scene.c src/raster.c src/c2p.c src/fixmath.c src/light.c src/synth.c src/dragon.c
-SRCS := $(CORE) src/main.c src/sound.c src/about.c
+SRCS := $(CORE) src/launch.c src/main.c src/sound.c src/about.c
 GEN  := build/gen/pond_data.c
 OBJS := $(SRCS:src/%.c=build/obj/%.o) build/obj/gen/pond_data.o build/obj/gen/build.o
 HEADERS := $(wildcard src/*.h)
@@ -34,6 +36,10 @@ build/$(PROGRAM): $(OBJS)
 build/obj/%.o: src/%.c $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+build/obj/launch.o: src/launch.c
+	@mkdir -p $(dir $@)
+	$(CC) $(subst -m68020,-m68000,$(CFLAGS)) -c -o $@ $<
 
 build/obj/gen/%.o: build/gen/%.c src/pond.h
 	@mkdir -p $(dir $@)

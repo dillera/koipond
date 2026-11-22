@@ -21,6 +21,8 @@ bamboo spout drips, and now and then a bush warbler sings.
 512K trapdoor expansion, an A500+, A600, A2000 and so on (see
 [the OCS/ECS version](#the-ocsecs-version)). Both start from their
 Workbench icons or from a Shell, and the floppy starts the right one.
+KoiPond started on a machine without AGA (Kickstart 2 or later) starts
+KoiPondECS instead; on Kickstart 1.3, start KoiPondECS.
 
 ## What's on screen
 

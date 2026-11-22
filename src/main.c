@@ -572,7 +572,8 @@ static void run(void)
     }
 }
 
-int main(int argc, char **argv)
+/* called by launch.c's main once it has found an AGA machine */
+int koi_main(int argc, char **argv)
 {
     int rc = 20;
     ULONG waitfor = 0;
