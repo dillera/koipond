@@ -10,6 +10,7 @@ bamboo spout drips, and now and then a bush warbler sings.
 | --- | --- |
 | click the water | scatter food |
 | 0 to 9 | how many koi: they leave, or arrive, one at a time by the stream under the bridge (a note shows the number) |
+| Ctrl+1 to Ctrl+4 | how many dragonflies: the extra ones fly off the screen, or new ones fly in |
 | S | sound off and on |
 | I | app information: the credit line, the Kickstart and Workbench versions, and the commit it was built from |
 | H | show or hide the keys (Esc closes it too) |
@@ -51,8 +52,11 @@ KoiPondECS instead; on Kickstart 1.3, start KoiPondECS.
 * **Caustics** shimmer across the pond floor, and while a breeze blows,
   bands of **glints** drift slowly down the surface. Both are colour
   cycling: no pixels are redrawn for them.
-* **Dragonflies**: two red akatombo on hardware sprites, each a body sprite
-  over a wing sprite, sixteen headings and three wing frames.
+* **Dragonflies**: red akatombo on hardware sprites, two to start and up
+  to four, each a body sprite over a wing sprite, sixteen headings and
+  three wing frames. Two can share a pair of sprites when one is lower on
+  the screen than the other; with three or four out, now and then one in
+  flight sits out a fraction of a second while it passes two at its height.
 * **Sound** on Paula's four channels, two a side, all synthesised at
   startup. A small still pond is mostly quiet: every few seconds a drop
   falls from the bamboo spout with a soft "plink" (the ripple you see is

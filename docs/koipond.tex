@@ -353,9 +353,14 @@ from unlit to lit by $\max(\cos,0)^2$ a sixth of a turn apart, so bands sweep
 along the network, and \code{LoadRGB32} sends 30 entries a frame. The glint
 entries are numbered by where their pixels lie along the breeze, which comes
 and goes in two slow swells; while it blows, a $\cos^4$ band moves through
-them, so bands of glints drift down the pond. The two
-dragonflies are hardware sprites, a body sprite over a wing sprite, sixteen
-headings and three wing frames. The sounds (drips, laps, the shishi-odoshi's
+them, so bands of glints drift down the pond. The
+dragonflies, two to start and up to four, are hardware sprites, a body sprite
+over a wing sprite, sixteen headings and three wing frames. They share two
+body sprites and two wing sprites: the hardware reads a sprite's next position
+words on the line after its image ends, so a second dragonfly can follow
+lower down on the same sprite. Three within a sprite's height of each other
+can't all be shown, so one in flight sits out the frame; they rest at
+different heights to keep that rare. The sounds (drips, laps, the shishi-odoshi's
 knock, a bush warbler, sparrows, plops) are synthesised into 8-bit samples at
 startup and played on Paula's four channels on the side where things happen.
 
@@ -611,7 +616,7 @@ leaving it the memory. \code{run-amiberry.sh} and \code{run-amiberry-a500.sh} bo
 with Workbench~3.1 and an A500 with Workbench~1.3 in Amiberry.
 
 \paragraph{Keys.} Click the water to scatter food; 0--9 set how many koi
-(they come and go by the stream); S turns the sound off and on; I shows the app
+(they come and go by the stream) and Ctrl+1 to Ctrl+4 how many dragonflies; S turns the sound off and on; I shows the app
 information (the credits, the Kickstart and Workbench versions and the build's commit); H the keys; Esc, Q or the right button leave.
 
 \vfill

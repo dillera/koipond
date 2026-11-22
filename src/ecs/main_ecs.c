@@ -102,8 +102,9 @@ static const char *volatile note;
 static char about[ABOUT_LINES][40];
 
 static const char *helpLines[] = {
-    "      Koi Pond keys", "", "click  scatter food", "0 - 9  how many koi",
-    "S      sound on or off", "I      app information", "H      this help", "Esc    leave",
+    "      Koi Pond keys", "", "click     scatter food", "0 - 9     how many koi",
+    "Ctrl 1-4  dragonflies", "S         sound on or off", "I         app information",
+    "H         this help", "Esc       leave",
 };
 #define HELP_LINES (sizeof helpLines / sizeof helpLines[0])
 
@@ -191,11 +192,12 @@ static void paint(const World *w, int b)
     for (i = 0; i < w->nkoi; i++)
         kb[i].x0 = kb[i].x1 = 0;
     WaitBlit();
-    for (i = 0; i < DRAGONS; i++) {
-        r.x0 = r.x1 = 0;
-        ecs_dragon_shadow(dst, &w->df[i], &r);
-        add_rect(b, &r);
-    }
+    for (i = 0; i < DRAGONS; i++)
+        if (w->df[i].on) {
+            r.x0 = r.x1 = 0;
+            ecs_dragon_shadow(dst, &w->df[i], &r);
+            add_rect(b, &r);
+        }
     mark(P_SHADOW);
     /* deepest first, each with its shadow: one swimming over another
      * shades it */
@@ -222,8 +224,8 @@ static void paint(const World *w, int b)
         add_rect(b, &r);
     }
     if (showHelp) {
-        r.x0 = 64;
-        r.x1 = 256;
+        r.x0 = 48;
+        r.x1 = 272;
         r.y0 = yofs + rows / 2 - 52;
         r.y1 = r.y0 + HELP_LINES * 10 + 12;
         blit_fill(dst[5], &r);
@@ -248,7 +250,7 @@ static void paint(const World *w, int b)
         if (showHelp) {
             int y = yofs + rows / 2 - 46;
             for (i = 0; i < (int)HELP_LINES; i++, y += 10)
-                text_at(&rp, b, 76, y, helpLines[i]);
+                text_at(&rp, b, 60, y, helpLines[i]);
         }
     }
     mark(P_TEXT);
@@ -340,50 +342,32 @@ static void paint_task(void)
 
 /* ------------------------------------------------------------ sprites */
 
-/* Each dragonfly is two sprites, each with one buffer in chip RAM. On
- * Kickstart 1.3 MoveSprite and ChangeSprite cost far too much to call
- * every frame, so after one of each the light task writes the buffers
- * itself: the image's rows when the heading or wings change, and the
- * position words, worked out from where MoveSprite put the sprite at
- * 0,0, every frame. A rebuilt display forgets the buffers: the light
- * task hands them over again then. */
-static struct SimpleSprite ss[DRAGONS][2];
-static UWORD *live[DRAGONS][2];
+/* The dragonflies share two body sprites and two wing sprites, each with
+ * one buffer in chip RAM (dragon_sprites). On Kickstart 1.3 MoveSprite
+ * and ChangeSprite cost far too much to call every frame, so after one of
+ * each the light task writes the buffers itself, the position words
+ * worked out from where MoveSprite put a sprite at 0,0. A rebuilt display
+ * forgets the buffers: the light task hands them over again then. */
+static struct SimpleSprite ss[2][2];
+static UWORD *live[2][2];
 static UWORD *spool;
 static WORD hstart0, vstart0;           /* hardware position of 0,0 */
 static BOOL sprites;
-#define SWORDS (2 + 16 * 2 + 2)
-
-static void sprite_image(UWORD *buf, int angle, int frame, int part)
-{
-    const UWORD *img = &df_img[angle][frame][part][0][0];
-    int i;
-    for (i = 0; i < 32; i++)
-        buf[2 + i] = img[i];
-}
-
-static void sprite_at(UWORD *buf, int x, int y)
-{
-    WORD h = hstart0 + x, v = vstart0 + y, e = v + 16;
-    buf[0] = (UWORD)((v & 0xff) << 8 | ((h >> 1) & 0xff));
-    buf[1] = (UWORD)((e & 0xff) << 8 | (v & 0x100) >> 6 | (e & 0x100) >> 7 | (h & 1));
-}
 
 static BOOL make_sprites(void)
 {
-    int d, p;
-    spool = (UWORD *)AllocMem(DRAGONS * 2 * SWORDS * 2, MEMF_CHIP | MEMF_CLEAR);
+    int c, p;
+    spool = (UWORD *)AllocMem(4 * DF_SWORDS * 2, MEMF_CHIP | MEMF_CLEAR);
     if (!spool)
         return FALSE;
     /* bodies on sprites 2 and 3 (colours 21-23), wings on 4 and 5 (25-27) */
-    for (d = 0; d < DRAGONS; d++)
+    for (c = 0; c < 2; c++)
         for (p = 0; p < 2; p++) {
-            live[d][p] = spool + SWORDS * (d * 2 + p);
-            sprite_image(live[d][p], 0, 0, p);
-            ss[d][p].height = 16;
-            if (GetSprite(&ss[d][p], 2 + d + p * 2) < 0)
+            live[c][p] = spool + DF_SWORDS * (c * 2 + p);
+            ss[c][p].height = 16;
+            if (GetSprite(&ss[c][p], 2 + c + p * 2) < 0)
                 return FALSE;
-            ChangeSprite(&scr->ViewPort, &ss[d][p], (APTR)live[d][p]);
+            ChangeSprite(&scr->ViewPort, &ss[c][p], (APTR)live[c][p]);
         }
     MoveSprite(&scr->ViewPort, &ss[0][0], 0, 0);
     vstart0 = (live[0][0][0] >> 8) | (live[0][0][1] & 4) << 6;
@@ -393,13 +377,13 @@ static BOOL make_sprites(void)
 
 static void free_sprites(void)
 {
-    int d, p;
-    for (d = 0; d < DRAGONS; d++)
+    int c, p;
+    for (c = 0; c < 2; c++)
         for (p = 0; p < 2; p++)
-            if (ss[d][p].num)
-                FreeSprite(ss[d][p].num);
+            if (ss[c][p].num)
+                FreeSprite(ss[c][p].num);
     if (spool)
-        FreeMem(spool, DRAGONS * 2 * SWORDS * 2);
+        FreeMem(spool, 4 * DF_SWORDS * 2);
 }
 
 /* ------------------------------------------------------------ light */
@@ -488,11 +472,11 @@ static void light_task(void)
 {
     ULONG t = 0;
     UWORD col[32 + GSLOTS], glow[13];
-    Dragonfly to[DRAGONS], shown[DRAGONS];
-    WORD fromx[DRAGONS], fromy[DRAGONS], since[DRAGONS];
-    int k, d;
+    static Dragonfly to[DRAGONS], shown[DRAGONS], at[DRAGONS];
+    static WORD fromx[DRAGONS], fromy[DRAGONS], since[DRAGONS];
+    int k, d, n;
     memset(to, 0xff, sizeof to);
-    memset(shown, 0xff, sizeof shown);
+    memset(shown, 0, sizeof shown);      /* none shown yet */
     for (k = 0; k <= 12; k++)
         glow[k] = mixc(ecs_glint, 0xeee, k);    /* at most 12/16 of the way */
     for (k = 0; k < GSLOTS; k++)
@@ -523,22 +507,25 @@ static void light_task(void)
             if (GfxBase->ActiView && GfxBase->ActiView->LOFCprList != cscanned) {
                 find_colour_moves();
                 glints = TRUE;
-                for (d = 0; sprites && d < DRAGONS; d++)
-                    for (k = 0; k < 2; k++)
-                        ChangeSprite(&scr->ViewPort, &ss[d][k], (APTR)live[d][k]);
+                for (d = 0; sprites && d < 4; d++)
+                    ChangeSprite(&scr->ViewPort, &ss[d >> 1][d & 1], (APTR)live[d >> 1][d & 1]);
             }
             for (k = 0; k < (glints ? npoke : ncaustic); k++)
                 *cpoke[k] = col[cidx[k]];
         }
-        if (sprites)
-            for (d = 0; d < DRAGONS; d++) {
+        if (sprites) {
+            for (d = n = 0; d < DRAGONS; d++) {
                 Dragonfly df = *(Dragonfly *)&dragon[d];
+                if (!df.on) {
+                    shown[d].on = 0;    /* when it comes back, no glide from here */
+                    continue;
+                }
                 /* the simulation moves them every SIM_DT frames: glide from
                  * where they were shown to where the step put them */
                 if (df.x != to[d].x || df.y != to[d].y || df.angle != to[d].angle ||
                     df.frame != to[d].frame) {
-                    fromx[d] = shown[d].x == -1 ? df.x : shown[d].x;
-                    fromy[d] = shown[d].y == -1 ? df.y : shown[d].y;
+                    fromx[d] = shown[d].on ? shown[d].x : df.x;
+                    fromy[d] = shown[d].on ? shown[d].y : df.y;
                     to[d] = df;
                     since[d] = 0;
                 }
@@ -546,13 +533,12 @@ static void light_task(void)
                     since[d]++;
                 df.x = fromx[d] + DIVS16(MULS16(to[d].x - fromx[d], since[d]), SIM_DT);
                 df.y = fromy[d] + DIVS16(MULS16(to[d].y - fromy[d], since[d]), SIM_DT);
-                for (k = 0; k < 2; k++) {
-                    if (df.angle != shown[d].angle || df.frame != shown[d].frame)
-                        sprite_image(live[d][k], df.angle, df.frame, k);
-                    sprite_at(live[d][k], df.x, df.y - yofs);
-                }
                 shown[d] = df;
+                at[n] = df;
+                at[n++].y -= yofs;
             }
+            dragon_sprites(at, n, live, hstart0, vstart0);
+        }
         ReleaseSemaphore(&displayLock);
         busy[2] += lines_now() - t0;
     }
@@ -671,7 +657,7 @@ static void close_display(void)
 static void run(void)
 {
     static const UBYTE pad[10] = { 0x0f, 0x1d, 0x1e, 0x1f, 0x2d, 0x2e, 0x2f, 0x3d, 0x3e, 0x3f };
-    static char count[12];
+    static char count[16];
     BOOL done = FALSE, sound = TRUE;
     int pointer = 0, noteTicks = 0, n;
     while (!done) {
@@ -698,11 +684,21 @@ static void run(void)
                 } else {
                     for (n = 0; n < 10; n++)
                         if (m->Code == pad[n] || m->Code == (n ? n : 0x0a)) {
-                            sim_want(n);
-                            if (n == 0)
-                                strcpy(count, "No koi");
-                            else
-                                sprintf(count, "%d koi", n);
+                            if (m->Qualifier & IEQUALIFIER_CONTROL) {
+                                if (n < 1 || n > DRAGONS)
+                                    break;
+                                dragon_want(n);
+                                if (n == 1)
+                                    strcpy(count, "1 dragonfly");
+                                else
+                                    sprintf(count, "%d dragonflies", n);
+                            } else {
+                                sim_want(n);
+                                if (n == 0)
+                                    strcpy(count, "No koi");
+                                else
+                                    sprintf(count, "%d koi", n);
+                            }
                             note = count;
                             noteTicks = 20;
                         }

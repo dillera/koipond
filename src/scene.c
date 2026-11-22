@@ -318,7 +318,8 @@ const UBYTE *scene_render(const World *w)
         if (w->flt[i].h > 0)
             floater(&w->flt[i]);
     for (i = 0; i < DRAGONS; i++)
-        dragon_shadow(&w->df[i]);
+        if (w->df[i].on)
+            dragon_shadow(&w->df[i]);
     for (i = 0; i < 3; i++) {
         const TextImg *t = scene_text[i];
         if (t)

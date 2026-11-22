@@ -80,76 +80,72 @@ extern ULONG scene_prof[6];
 #define US(t) ((unsigned long)((t) / frames * 1000 / (efreq / 1000)))
 static UBYTE rgb8[256 * 3];
 
-/* the dragonflies' sprite images: one set per dragonfly, since a sprite
- * image can only be on one hardware sprite at a time */
-static struct ExtSprite *dfs[DRAGONS][DF_ANGLES][DF_FRAMES][2];
-static struct ExtSprite *dfCur[DRAGONS][2];
-static struct BitMap *dfBm;
+/* The dragonflies share two body sprites and two wing sprites, each with
+ * one buffer in chip RAM that dragon_sprites fills every frame, the
+ * position words worked out from where MoveSprite put a sprite at 0,0. */
+static struct SimpleSprite ss[2][2];
+static UWORD *live[2][2];
+static UWORD *spool;
+static WORD hstart0, vstart0;           /* hardware position of 0,0 */
+static struct cprlist *spriteList;
 static BOOL dfOk;
-static const UBYTE dfHw[DRAGONS][2] = { { 2, 6 }, { 3, 7 } };   /* body, wings */
+static const UBYTE dfHw[2][2] = { { 2, 6 }, { 3, 7 } };   /* each pair's body, wings */
 
 static BOOL make_sprites(void)
 {
-    int d, a, f, p, y;
+    int c, p;
     dragon_images();
-    dfBm = AllocBitMap(16, 16, 2, BMF_CLEAR, NULL);
-    if (!dfBm)
+    /* the buffers hold 16-pixel sprites, the width the hardware is fetching */
+    if (GfxBase->SpriteWidth != 1)
         return FALSE;
-    for (d = 0; d < DRAGONS; d++)
-        for (a = 0; a < DF_ANGLES; a++)
-            for (f = 0; f < DF_FRAMES; f++)
-                for (p = 0; p < 2; p++) {
-                    for (y = 0; y < 16; y++) {
-                        *(UWORD *)(dfBm->Planes[0] + y * dfBm->BytesPerRow) = df_img[a][f][p][y][0];
-                        *(UWORD *)(dfBm->Planes[1] + y * dfBm->BytesPerRow) = df_img[a][f][p][y][1];
-                    }
-                    dfs[d][a][f][p] = AllocSpriteData(dfBm, SPRITEA_Width, 16, TAG_DONE);
-                    if (!dfs[d][a][f][p])
-                        return FALSE;
-                }
-    for (d = 0; d < DRAGONS; d++)
+    spool = (UWORD *)AllocMem(4 * DF_SWORDS * 2, MEMF_CHIP | MEMF_CLEAR);
+    if (!spool)
+        return FALSE;
+    for (c = 0; c < 2; c++)
         for (p = 0; p < 2; p++) {
-            if (GetExtSprite(dfs[d][0][0][p], GSTAG_SPRITE_NUM, dfHw[d][p], TAG_DONE) < 0)
+            live[c][p] = spool + DF_SWORDS * (c * 2 + p);
+            ss[c][p].height = 16;
+            if (GetSprite(&ss[c][p], dfHw[c][p]) < 0)
                 return FALSE;
-            dfCur[d][p] = dfs[d][0][0][p];
+            ChangeSprite(&scr->ViewPort, &ss[c][p], (APTR)live[c][p]);
         }
+    MoveSprite(&scr->ViewPort, &ss[0][0], 0, 0);
+    vstart0 = (live[0][0][0] >> 8) | (live[0][0][1] & 4) << 6;
+    hstart0 = (live[0][0][0] & 0xff) << 1 | (live[0][0][1] & 1);
     return TRUE;
 }
 
 static void free_sprites(void)
 {
-    int d, a, f, p;
-    for (d = 0; d < DRAGONS; d++)
+    int c, p;
+    for (c = 0; c < 2; c++)
         for (p = 0; p < 2; p++)
-            if (dfCur[d][p])
-                FreeSprite(dfCur[d][p]->es_SimpleSprite.num);
-    for (d = 0; d < DRAGONS; d++)
-        for (a = 0; a < DF_ANGLES; a++)
-            for (f = 0; f < DF_FRAMES; f++)
-                for (p = 0; p < 2; p++)
-                    if (dfs[d][a][f][p])
-                        FreeSpriteData(dfs[d][a][f][p]);
-    if (dfBm)
-        FreeBitMap(dfBm);
+            if (ss[c][p].num)
+                FreeSprite(ss[c][p].num);
+    if (spool)
+        FreeMem(spool, 4 * DF_SWORDS * 2);
 }
 
-/* every frame: each dragonfly's image for its heading and wingbeat */
+/* every frame: lay the dragonflies out on the sprites */
 static void move_sprites(void)
 {
-    int d, p;
+    static Dragonfly at[DRAGONS];
+    int d, n = 0;
     if (!dfOk)
         return;
-    ObtainSemaphore(&displayLock);
     for (d = 0; d < DRAGONS; d++) {
-        Dragonfly df = *(Dragonfly *)&dragon[d];
-        for (p = 0; p < 2; p++) {
-            struct ExtSprite *want = dfs[d][df.angle][df.frame][p];
-            if (want != dfCur[d][p] &&
-                ChangeExtSprite(&scr->ViewPort, dfCur[d][p], want, TAG_DONE))
-                dfCur[d][p] = want;
-            MoveSprite(&scr->ViewPort, &dfCur[d][p]->es_SimpleSprite, df.x, df.y - yofs);
-        }
+        at[n] = *(Dragonfly *)&dragon[d];
+        if (at[n].on)
+            at[n++].y -= yofs;
     }
+    ObtainSemaphore(&displayLock);
+    /* a rebuilt display may have forgotten the buffers */
+    if (GfxBase->ActiView && GfxBase->ActiView->LOFCprList != spriteList) {
+        spriteList = GfxBase->ActiView->LOFCprList;
+        for (d = 0; d < 4; d++)
+            ChangeSprite(&scr->ViewPort, &ss[d >> 1][d & 1], (APTR)live[d >> 1][d & 1]);
+    }
+    dragon_sprites(at, n, live, hstart0, vstart0);
     ReleaseSemaphore(&displayLock);
 }
 
@@ -312,17 +308,18 @@ static void sound_entry(void)
 
 /* ------------------------------------------------------------ text */
 
-static TextImg info, soundOff, soundOn, help, count[10];
+static TextImg info, soundOff, soundOn, help, count[10], flies[DRAGONS + 1];
 
 static const char helpText[] =
     "      Koi Pond keys\n"
     "\n"
-    "click  scatter food\n"
-    "0 - 9  how many koi\n"
-    "S      sound on or off\n"
-    "I      app information\n"
-    "H      this help\n"
-    "Esc    leave";
+    "click     scatter food\n"
+    "0 - 9     how many koi\n"
+    "Ctrl 1-4  dragonflies\n"
+    "S         sound on or off\n"
+    "I         app information\n"
+    "H         this help\n"
+    "Esc       leave";
 
 /* text in the ROM's topaz 8, lines split at newlines (each centred, or
  * all to the left), as a 0/1 mask the painter can draw */
@@ -397,6 +394,8 @@ static void place_texts(void)
     soundOff.y = soundOn.y = scene_text[0] ? info.y - 12 : info.y;
     for (n = 0; n < 10; n++)
         count[n].y = soundOn.y;
+    for (n = 1; n <= DRAGONS; n++)
+        flies[n].y = soundOn.y;
     help.y = yofs + (rows - help.h) / 2 - 10;
     help.panel = 1;
 }
@@ -530,8 +529,13 @@ static void run(void)
                     int n;
                     for (n = 0; n < 10; n++)
                         if (m->Code == pad[n] || m->Code == (n ? n : 0x0a)) {
-                            sim_want(n);
-                            note_text(&count[n], &note);
+                            if (!(m->Qualifier & IEQUALIFIER_CONTROL)) {
+                                sim_want(n);
+                                note_text(&count[n], &note);
+                            } else if (n >= 1 && n <= DRAGONS) {
+                                dragon_want(n);
+                                note_text(&flies[n], &note);
+                            }
                         }
                 }
                 break;
@@ -633,6 +637,16 @@ int koi_main(int argc, char **argv)
         for (n = 0; n < 10; n++)
             make_text(&count[n], line[n], FALSE);
     }
+    {
+        static char line[DRAGONS + 1][16] = { "", "1 dragonfly" };
+        int n;
+        for (n = 2; n <= DRAGONS; n++) {
+            strcpy(line[n], "0 dragonflies");
+            line[n][0] = '0' + n;
+        }
+        for (n = 1; n <= DRAGONS; n++)
+            make_text(&flies[n], line[n], FALSE);
+    }
     lightTask = spawn("koi.light", 5, light_task, 4096);
     paintTask = spawn("koi.paint", -1, paint_task, 16384);
     simTask = spawn("koi.sim", 1, sim_task, 8192);
@@ -672,6 +686,8 @@ out:
         int n;
         for (n = 0; n < 10; n++)
             free_text(&count[n]);
+        for (n = 1; n <= DRAGONS; n++)
+            free_text(&flies[n]);
     }
     free_text(&info);
     free_text(&soundOff);

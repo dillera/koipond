@@ -67,13 +67,15 @@ typedef struct {
     UBYTE pad;
 } Ripple;
 
-#define DRAGONS 2
+#define DRAGONS 4           /* at most: Ctrl+1 to Ctrl+4 choose how many */
 #define DF_ANGLES 16
 #define DF_FRAMES 3
 
 typedef struct {
     WORD x, y, h;       /* sprite top left, px; height above the water */
     UBYTE angle, frame;
+    UBYTE on;           /* 0: away */
+    UBYTE darting;
 } Dragonfly;
 
 typedef struct {
@@ -104,7 +106,11 @@ extern volatile Dragonfly dragon[DRAGONS];
 extern UWORD df_img[DF_ANGLES][DF_FRAMES][2][16][2];
 void dragon_init(void);
 void dragon_step(ULONG tick);
+void dragon_want(int n);                /* 1..DRAGONS: they fly in or away */
 void dragon_images(void);
+/* the sprite data: two dragonflies, one under the other, then the end */
+#define DF_SWORDS (2 * (2 + 16 * 2) + 2)
+void dragon_sprites(const Dragonfly *df, int n, UWORD *const buf[2][2], WORD h0, WORD v0);
 void dragon_dipped(LONG x, LONG y);     /* sim.c: 1/256 px */
 
 /* scene.c: draw a world into the chunky frame; returns the tiles the
