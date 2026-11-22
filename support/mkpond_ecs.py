@@ -4,9 +4,11 @@ Called by mkpond.py --ecs with the finished painting. An OCS/ECS lores
 screen shows 32 12-bit colours, and in Extra Half-Brite mode a sixth
 bitplane halves any of them, for 64. Here the copper also reloads entries
 1-14 every SLICE rows in the horizontal blank, so each band of rows gets
-colours of its own. The rest stay put for every row: the koi and sprite
-colours (17-27), the ripple colour (28), and the entries the light task
-animates (glints 15-16, caustics 29-31). Both quantisation and dithering
+colours of its own. The rest are shared by every slice: the koi and
+sprite colours (17-27), the ripple colour (28), and the entries the light
+task animates (glints 15-16, though the copper sets those again halfway
+down each slice so that their brightness can change down the screen, and
+caustics 29-31). Both quantisation and dithering
 work row by row against the palette that row will actually show.
 """
 import numpy as np

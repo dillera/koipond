@@ -35,7 +35,7 @@ On every `WaitTOF`, `light_task` calls `LoadRGB32`: entries 1 to 30 once faded i
 | 76-120 | the ramps mixed `DEEP_MIX` 0.42 into `DEEP_WATER` |
 | 121-255 | k-means |
 
-K-means clusters the painting plus samples of what the tables will produce: shadowed water, ripples, fins over water and over ramps, deeper ramps, and the `MISC` colours. Caustic pixels, a warped Worley network in lit water, become `CAUSTIC_BASE + zone * 6 + phase`, with the zone set by depth. Up to 180 deep-water pixels take the glint entries.
+K-means clusters the painting plus samples of what the tables will produce: shadowed water, ripples, fins over water and over ramps, deeper ramps, and the `MISC` colours. Caustic pixels, a warped Worley network in lit water, become `CAUSTIC_BASE + zone * 6 + phase`, with the zone set by depth. Up to 180 deep-water pixels take the glint entries, numbered by where they lie along the breeze so that they light in bands.
 
 `lut(fn)` maps each entry to the static entry nearest `fn` of its colour, so a caustic stops shimmering under a shadow. The tables are `lut_shadow` (dark core, soft), `lut_ripple`, `lut_fin` (five tints, membrane and ray) and `lut_depth[4]`. In `lut_depth`, level 0 is the identity and levels 1 to 3 mix in deep water at 0.2, 0.42 and 0.62, with level 2 mapping the ramps exactly onto the deep-ramp block.
 
@@ -118,7 +118,7 @@ where `slow = 200 - speed` (0 to 200), `base = 4200 + slow * 34` and `paddle = 7
 
 ## Everything else
 
-- **Caustics and glints** (`src/light.c:animated`): each zone's six entries blend from unlit to lit by `max(cos, 0)^2`, a sixth of a turn apart, so bands sweep along the network. Glints flare at random and fade 60 a frame.
+- **Caustics and glints** (`src/light.c:animated`): each zone's six entries blend from unlit to lit by `max(cos, 0)^2`, a sixth of a turn apart, so bands sweep along the network. Glints follow the breeze (`breeze` in `src/koi.h`), two slow swells with calm between: while it blows, a cos⁴ band moves through the six entries, so bands of glints 96 px apart drift down the pond at about 11 px a second.
 - **Ripples:** `lut_ripple` rings grow 9/16 px a tick (`src/raster.c:ring`).
 - **Leaves, petals, pellets** (`src/sim.c:floats_step`): they fall with sway and spin, ripple on landing, then circle the pond at about 0.04 px a tick. A falling leaf is drawn larger, over a shadow quad.
 - **Dragonflies** (`src/dragon.c`): they dart, hover, dip and perch. Each is a body sprite (2 or 3) over a wing sprite (6 or 7), with 16 headings and 3 wing frames. The sprite colour base is 32, so their colours come from the koi ramps.
@@ -130,7 +130,7 @@ where `slow = 200 - speed` (0 to 200), `base = 4200 + slow * 34` and `paddle = 7
 
 `src/ecs/main_ecs.c` and `src/ecs/draw_ecs.c` replace the AGA front end and painter; the simulation (`sim.c`, `dragon.c`, `fixmath.c`) and the sound task are shared.
 
-**The screen** is lores Extra Half-Brite: six bitplanes, the sixth halving any of the 32 colours. A user copper list reloads entries 1 to 14 in the blank before every eighth row, so each band of rows has its own 14 garden colours. Entries 15 to 31 stay put for every row: glints (15, 16), the koi and sprite colours (17 to 27), ripples (28) and the caustics (29 to 31). `support/mkpond_ecs.py` chooses each band's 14 by k-means (with their halves tied in), seeding each band from the one above so open water doesn't stripe, then dithers row by row against the 64 colours that row really shows. The light task animates the shimmer by rewriting the values of the copper's colour moves in place (`SetRGB4` on 1.3 rebuilds every copper list), and the painter flips buffers by rewriting the bitplane pointer moves the same way.
+**The screen** is lores Extra Half-Brite: six bitplanes, the sixth halving any of the 32 colours. A user copper list reloads entries 1 to 14 in the blank before every eighth row, so each band of rows has its own 14 garden colours. Entries 15 to 31 are shared by every band: glints (15, 16, though the copper sets those again halfway down each band, so that their brightness can change down the screen), the koi and sprite colours (17 to 27), ripples (28) and the caustics (29 to 31). `support/mkpond_ecs.py` chooses each band's 14 by k-means (with their halves tied in), seeding each band from the one above so open water doesn't stripe, then dithers row by row against the 64 colours that row really shows. The light task animates the shimmer by rewriting the values of the copper's colour moves in place (`SetRGB4` on 1.3 rebuilds every copper list), and the painter flips buffers by rewriting the bitplane pointer moves the same way.
 
 **A frame** (`paint`): the blitter puts the garden back over last frame's rectangles from a chip copy, then each koi is drawn, deepest first:
 

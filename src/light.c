@@ -1,22 +1,14 @@
 /* Sunlight: the palette entries that move. Caustics on the pond floor
  * cycle through CAUSTIC_PHASES entries per depth zone, so bands of light
- * sweep along the network; glints are single entries that flare and fade
- * at random, like sun catching wavelets. */
+ * sweep along the network. Glint entries are numbered by where their
+ * pixels lie along the breeze, so they light in bands that drift with it. */
 #include "koi.h"
-
-static UBYTE glint[GLINTS];
-static ULONG seed = 12345;
-
-static UBYTE lrand(void)
-{
-    seed = seed * 1103515245UL + 12345;
-    return (UBYTE)(seed >> 16);
-}
 
 static void animated(ULONG t, UBYTE *rgb)       /* entries 1 .. GLINT_BASE+GLINTS-1 */
 {
     int z, k, c, g;
     UBYTE *o = rgb;
+    WORD wind = breeze(t);
     for (z = 0; z < CAUSTIC_ZONES; z++) {
         /* each zone breathes a little out of step with the others */
         LONG s = 200 + (SIN((UWORD)(t * 211 + z * 17000)) >> 8);   /* ~0.75..1 of 256 */
@@ -31,13 +23,10 @@ static void animated(ULONG t, UBYTE *rgb)       /* entries 1 .. GLINT_BASE+GLINT
         }
     }
     for (g = 0; g < GLINTS; g++) {
-        if (glint[g] > 0)
-            glint[g] = glint[g] > 60 ? glint[g] - 60 : 0;
-        else if (lrand() < 2 && (lrand() & 1))
-            glint[g] = 255;
+        LONG b = glint_level((UWORD)(g * (65536 / GLINTS) - t * GLINT_DRIFT), wind);
         for (c = 0; c < 3; c++) {
             LONG lo = glint_rgb[c];
-            *o++ = (UBYTE)(lo + ((220 - lo) * glint[g] * 3 >> 10));
+            *o++ = (UBYTE)(lo + ((220 - lo) * b * 11 >> 18));     /* at most 11/16 of the way */
         }
     }
 }

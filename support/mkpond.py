@@ -1025,8 +1025,12 @@ glint_base = final[deep_open].mean(0)
 close = deep_open & (((oklab(final) - oklab(glint_base)) ** 2).sum(-1) < 0.0009)
 cand = np.argwhere(close)
 gsel = cand[rng.choice(len(cand), min(len(cand), 180), replace=False)]
-for i, (y, x) in enumerate(gsel):
-    bg[y, x] = GLINT_BASE + i % GLINTS
+# numbered by where they lie along the breeze (from the top, a little from
+# the left), a little scattered, so light.c lights them in drifting bands
+GLINT_WAVE = 96     # px, as koi.h
+along = (gsel[:, 1] * 0.5 + gsel[:, 0] * 0.866) / GLINT_WAVE + rng.random(len(gsel)) * 0.2
+for (y, x), a in zip(gsel, along):
+    bg[y, x] = GLINT_BASE + int(a * GLINTS) % GLINTS
 
 for z in range(CAUSTIC_ZONES):
     for k in range(CAUSTIC_PHASES):

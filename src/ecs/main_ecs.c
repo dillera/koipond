@@ -407,33 +407,71 @@ static void free_sprites(void)
 /* SetRGB4 on Kickstart 1.3 rebuilds the copper lists, far too slow to
  * call every frame with the slices in them. Instead, find the copper's
  * moves to the animated entries and change their values in place; look
- * again whenever the display has been rebuilt. */
-static UWORD *cpoke[32];
-static UBYTE cidx[32];
-static int npoke;
+ * again whenever the display has been rebuilt.
+ *
+ * The glint entries are set again halfway down every slice, so they can
+ * light in bands: GSLOTS slices make one wave, and each move's value is
+ * col[32 + its slot].
+ *
+ * Graphics installs a new list before it has filled it in, so a list with
+ * no end yet, or without all our moves, is looked at again next frame
+ * (for a second at most). */
+#define GSLOTS (GLINT_WAVE / ECS_SLICE)
+#define MAXPOKE 96
+#define MAXGLINT (ECS_SLICES + 8)
+static UWORD *cpoke[MAXPOKE];
+static UBYTE cidx[MAXPOKE];
+static int npoke, ncaustic;                     /* the caustics' moves first */
 static struct cprlist *cscanned;
+static UBYTE glintSlice[ECS_SLICES + 1];        /* each of our glint moves' slice, top down */
+static int nglint;
+static UWORD *gmove[2][MAXGLINT];
+static int ngmove[2];
+static int rescans;
 
 static void find_colour_moves(void)
 {
     struct cprlist *cl = GfxBase->ActiView ? GfxBase->ActiView->LOFCprList : NULL;
     UWORD *p;
     LONG i;
-    npoke = 0;
+    int e, j;
+    BOOL ended = FALSE;
+    npoke = ngmove[0] = ngmove[1] = 0;
     cscanned = cl;
     if (!cl)
         return;
-    for (p = cl->start, i = 0; i < cl->MaxCount && npoke < 32; i++, p += 2) {
-        if (p[0] & 1) {
-            if (p[0] == 0xffff && p[1] == 0xfffe)
+    for (p = cl->start, i = 0; i < cl->MaxCount; i++, p += 2) {
+        UWORD r = p[0];
+        if (r & 1) {
+            if (r == 0xffff && p[1] == 0xfffe) {
+                ended = TRUE;
                 break;
-            continue;
-        }
-        if (p[0] >= 0x180 && p[0] < 0x1c0) {
-            int c = (p[0] - 0x180) >> 1;
-            if (c == C_GLINT0 || c == C_GLINT1 || c >= C_CAUSTIC) {
-                cpoke[npoke] = p + 1;
-                cidx[npoke++] = c;
             }
+        } else if (r == 0x180 + 2 * C_GLINT0 || r == 0x180 + 2 * C_GLINT1) {
+            e = r != 0x180 + 2 * C_GLINT0;
+            if (ngmove[e] < MAXGLINT)
+                gmove[e][ngmove[e]++] = p + 1;
+        } else if (r >= 0x180 + 2 * C_CAUSTIC && r < 0x1c0 && npoke < MAXPOKE) {
+            cpoke[npoke] = p + 1;
+            cidx[npoke++] = (r - 0x180) >> 1;
+        }
+    }
+    ncaustic = npoke;
+    if ((!ended || ngmove[0] < nglint || ngmove[1] < nglint) && rescans < 50) {
+        rescans++;
+        cscanned = NULL;
+    } else {
+        rescans = 0;
+    }
+    /* ours are the last nglint - 1 of each entry's moves; any before them
+     * are the screen's palette, at the top. The second entry's band
+     * trails a slice behind, to break it up. */
+    for (e = 0; e < 2; e++) {
+        int first = ngmove[e] - (nglint - 1);
+        for (j = 0; j < ngmove[e] && npoke < MAXPOKE; j++) {
+            int s = glintSlice[first >= 0 && j >= first ? j - first + 1 : 0] + e;
+            cpoke[npoke] = gmove[e][j];
+            cidx[npoke++] = 32 + s % GSLOTS;
         }
     }
 }
@@ -448,16 +486,20 @@ static UWORD mixc(UWORD a, UWORD b, int t)     /* 12-bit colours, t 0..16 */
 
 static void light_task(void)
 {
-    ULONG t = 0, rs = 99;
-    UBYTE glint[2] = { 0, 0 };
-    UWORD col[32];
+    ULONG t = 0;
+    UWORD col[32 + GSLOTS], glow[13];
     Dragonfly to[DRAGONS], shown[DRAGONS];
     WORD fromx[DRAGONS], fromy[DRAGONS], since[DRAGONS];
     int k, d;
     memset(to, 0xff, sizeof to);
     memset(shown, 0xff, sizeof shown);
+    for (k = 0; k <= 12; k++)
+        glow[k] = mixc(ecs_glint, 0xeee, k);    /* at most 12/16 of the way */
+    for (k = 0; k < GSLOTS; k++)
+        col[32 + k] = ecs_glint;
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
         ULONG t0;
+        BOOL glints;
         WaitTOF();
         t0 = lines_now();
         t++;
@@ -468,24 +510,24 @@ static void light_task(void)
             int b = cs > 0 ? (int)((WORD)cs * (WORD)cs >> 10) : 0;  /* 0..16 */
             col[C_CAUSTIC + k] = mixc(ecs_caustic[0], ecs_caustic[1], b);
         }
-        for (k = 0; k < 2; k++) {
-            rs = rs * 1103515245UL + 12345;
-            if (glint[k])
-                glint[k] = glint[k] > 4 ? glint[k] - 4 : 0;
-            else if (((rs >> 16) & 255) < 2)
-                glint[k] = 14;
-            col[C_GLINT0 + k] = mixc(ecs_glint, 0xeee, glint[k]);
+        /* glint bands, every fourth frame: they drift slowly */
+        glints = !(t & 3);
+        if (glints) {
+            WORD wind = breeze(t);
+            for (k = 0; k < GSLOTS; k++)
+                col[32 + k] = glow[MULS16(glint_level((UWORD)(k * (65536 / GSLOTS) - t * GLINT_DRIFT), wind), 12) >> 14];
         }
         /* only while ours is the front screen, and the lists are the ones
          * we scanned */
         if (IntuitionBase->FirstScreen == scr) {
             if (GfxBase->ActiView && GfxBase->ActiView->LOFCprList != cscanned) {
                 find_colour_moves();
+                glints = TRUE;
                 for (d = 0; sprites && d < DRAGONS; d++)
                     for (k = 0; k < 2; k++)
                         ChangeSprite(&scr->ViewPort, &ss[d][k], (APTR)live[d][k]);
             }
-            for (k = 0; k < npoke; k++)
+            for (k = 0; k < (glints ? npoke : ncaustic); k++)
                 *cpoke[k] = col[cidx[k]];
         }
         if (sprites)
@@ -559,17 +601,26 @@ static BOOL open_display(void)
     LoadRGB4(&scr->ViewPort, (UWORD *)ecs_palette, 32);
 
     /* the sliced palette: 14 entries reloaded in the blank before every
-     * eighth row */
+     * eighth row, and the two glint entries halfway down each slice */
+    nglint = 0;
+    glintSlice[nglint++] = (UBYTE)(yofs / ECS_SLICE);
     ucl = (struct UCopList *)AllocMem(sizeof(struct UCopList), MEMF_PUBLIC | MEMF_CLEAR);
     if (ucl) {
-        CINIT(ucl, ECS_SLICES * (ECS_FREE + 1) + 2);
-        for (s = 1; s < ECS_SLICES; s++) {
+        CINIT(ucl, ECS_SLICES * (ECS_FREE + 4) + 2);
+        for (s = 0; s < ECS_SLICES; s++) {
             int row = s * ECS_SLICE - yofs;
-            if (row <= 0 || row >= rows)
-                continue;
-            CWAIT(ucl, row - 1, 0xe2);
-            for (k = 0; k < ECS_FREE; k++)
-                CMOVE(ucl, custom.color[1 + k], ecs_slices[s][k]);
+            if (row > 0 && row < rows) {
+                CWAIT(ucl, row - 1, 0xe2);
+                for (k = 0; k < ECS_FREE; k++)
+                    CMOVE(ucl, custom.color[1 + k], ecs_slices[s][k]);
+            }
+            row += ECS_SLICE / 2;
+            if (row > 0 && row < rows) {
+                CWAIT(ucl, row - 1, 0xe2);
+                CMOVE(ucl, custom.color[C_GLINT0], ecs_glint);
+                CMOVE(ucl, custom.color[C_GLINT1], ecs_glint);
+                glintSlice[nglint++] = (UBYTE)s;
+            }
         }
         CEND(ucl);
         Forbid();
@@ -792,7 +843,9 @@ int main(int argc, char **argv)
 
     lightTask = spawn("koi.light", 5, light_task, 4096);
     if (prof) {
+        ObtainSemaphore(&displayLock);
         ScreenToFront(scr);
+        ReleaseSemaphore(&displayLock);
         profile();
         goto stop;
     }
@@ -804,7 +857,11 @@ int main(int argc, char **argv)
     soundTask = spawn("koi.sound", 3, sound_entry, 4096);
     if (!lightTask || !paintTask || !simTask)
         goto stop;
+    /* with the lock held, so the light task doesn't read the new copper
+     * list while graphics is still writing it */
+    ObtainSemaphore(&displayLock);
     ScreenToFront(scr);
+    ReleaseSemaphore(&displayLock);
     /* Kickstart 1.3 leaves the boot shell active: take the keyboard */
     ActivateWindow(win);
     rc = 0;

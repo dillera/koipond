@@ -48,8 +48,9 @@ KoiPondECS instead; on Kickstart 1.3, start KoiPondECS.
   waterweed, lily pads with flowers, irises, azaleas, a stone lantern, a
   bamboo spout, a zig-zag plank bridge and a red Japanese maple, all with
   cast shadows. Koi pass under the pads, the bridge and the overhangs.
-* **Caustics** shimmer across the pond floor and **glints** flare on the
-  surface by colour cycling: no pixels are redrawn for them.
+* **Caustics** shimmer across the pond floor, and while a breeze blows,
+  bands of **glints** drift slowly down the surface. Both are colour
+  cycling: no pixels are redrawn for them.
 * **Dragonflies**: two red akatombo on hardware sprites, each a body sprite
   over a wing sprite, sixteen headings and three wing frames.
 * **Sound** on Paula's four channels, two a side, all synthesised at

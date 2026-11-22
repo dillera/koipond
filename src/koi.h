@@ -167,4 +167,28 @@ void rnd_seed(ULONG s);
 /* 0..n-1 (n below 65536) from one 16x16 multiply, no divide */
 #define RND(n) ((WORD)(((ULONG)(UWORD)rnd() * (UWORD)(n)) >> 16))
 
+/* Glints: while a breeze blows, soft bands of them drift down the pond,
+ * GLINT_WAVE px apart. A band's place in the wave is a binary angle that
+ * moves on GLINT_DRIFT a frame (about 11 px a second). */
+#define GLINT_WAVE  96
+#define GLINT_DRIFT 150
+
+/* the breeze, Q14 at frame t: two slow swells, and calm between them */
+static inline WORD breeze(ULONG t)
+{
+    LONG g = ((MULS16(SIN((UWORD)(t * 32)), 9) + MULS16(SIN((UWORD)(t * 77)), 7)) >> 4) + 4000;
+    return (WORD)(g < 0 ? 0 : g > 16384 ? 16384 : g);
+}
+
+/* how lit the glints at wave angle a are, Q14: a cos^4 band */
+static inline WORD glint_level(UWORD a, WORD wind)
+{
+    WORD c = COS(a), c4;
+    if (c <= 0)
+        return 0;
+    c4 = (WORD)(MULS16(c, c) >> 14);
+    c4 = (WORD)(MULS16(c4, c4) >> 14);
+    return (WORD)(MULS16(c4, wind) >> 14);
+}
+
 #endif

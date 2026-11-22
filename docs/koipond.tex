@@ -348,7 +348,10 @@ under pads and the bridge; all others skip the test.
 
 Caustics and glints are pure colour cycling: each zone's six entries blend
 from unlit to lit by $\max(\cos,0)^2$ a sixth of a turn apart, so bands sweep
-along the network, and \code{LoadRGB32} sends 30 entries a frame. The two
+along the network, and \code{LoadRGB32} sends 30 entries a frame. The glint
+entries are numbered by where their pixels lie along the breeze, which comes
+and goes in two slow swells; while it blows, a $\cos^4$ band moves through
+them, so bands of glints drift down the pond. The two
 dragonflies are hardware sprites, a body sprite over a wing sprite, sixteen
 headings and three wing frames. The sounds (drips, laps, the shishi-odoshi's
 knock, a bush warbler, sparrows, plops) are synthesised into 8-bit samples at
@@ -368,9 +371,10 @@ with the blitter doing nearly all of the pixel work.
 The screen is lores Extra Half-Brite: six bitplanes, where the sixth halves
 any of the 32 colours, for 64. A user copper list then reloads entries 1--14
 in the horizontal blank before every eighth line, so each of the 32 bands of
-rows has its own 14 garden colours. Entries 15--31 stay put on every line:
-glints (15--16), the koi and sprite colours (17--27), the ripple colour (28)
-and three caustic phases (29--31).
+rows has its own 14 garden colours. Entries 15--31 are shared by every band:
+glints (15--16, though the copper sets those again halfway down each band, so
+that their brightness can change down the screen), the koi and sprite colours
+(17--27), the ripple colour (28) and three caustic phases (29--31).
 
 \begin{figure}[h]
 \centering
