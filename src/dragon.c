@@ -80,11 +80,15 @@ void dragon_step(ULONG tick)
             WORD dx4 = (WORD)(dx >> 4), dy4 = (WORD)(dy >> 4);
             LONG d = isqrt((ULONG)((LONG)dx4 * dx4 + (LONG)dy4 * dy4)) << 4;
             WORD sp = d > (24L << 8) ? 3 << 8 : (WORD)(d >> 3) + 40;
-            if (d > 64) {
+            if (d > 64 && d > (LONG)sp * SIM_DT) {
                 f->heading = iatan2(dy, dx);
                 f->vx = ((LONG)COS(f->heading) * sp) >> 14;
                 f->vy = ((LONG)SIN(f->heading) * sp) >> 14;
             } else {
+                /* arrived: at SIM_DT 4 another step would overshoot, and
+                 * the next one back, for ever */
+                f->x = f->tx;
+                f->y = f->ty;
                 f->vx = f->vy = 0;
                 if (f->wait == -1) {
                     f->mode = PERCH;
