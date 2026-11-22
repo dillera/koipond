@@ -1,29 +1,40 @@
 # Koi Pond
 
-An ambient Amiga program: a Japanese garden's koi pond at midday, seen from
-directly above, full screen: in 256 colours on an AGA Amiga, or in 64 on
-an A500 with Kickstart 1.3. There is nothing to do. The koi
-swim, leaves drift down from the maple, dragonflies hover and dip, the
+An ambient Amiga program to relax to- a Japanese garden's koi pond at midday.
+256 colours on an AGA Amiga, or in 64 on
+ECS. The bootable ADF will auto-pick the right version for your system. 
+
+The koi swim, leaves drift down from the maple, dragonflies hover and dip, the
 bamboo spout drips, and now and then a bush warbler sings.
+
+You can download a ADF with both versions here:
+http://fujinet.diller.org/DISK-IMAGES/AMIGA/KoiPond.adf
+
+It is also available via TNFS at that same location if you are using a Fujinet on your Amiga.
+
 
 This is version 1.0, of 22 November 2026.
 
 | Key | |
 | --- | --- |
 | click the water | scatter food |
-| 0 to 9 | how many koi: they leave, or arrive, one at a time by the stream under the bridge (a note shows the number) |
-| Ctrl+1 to Ctrl+4 | how many dragonflies: the extra ones fly off the screen, or new ones fly in |
+| 0 to 9 | how many koi: they leave, or arrive, one at a time by the stream under the bridge |
+| Ctrl+1 to Ctrl+4 | how many dragonflies: the extra ones fly off, new ones fly in |
 | S | sound off and on |
-| I | app information: the credit line, the Kickstart and Workbench versions, and this version and the commit it was built from |
-| H | show or hide the keys (Esc closes it too) |
+| I | app information: the credits, versions |
+| H | show or hide the keys (Esc closes it) |
 | Esc, Q, right button | leave |
 
 **KoiPond** needs an **AGA** Amiga (A1200, A4000, CD32) with
-**Kickstart 3.0** or later. **KoiPondECS** runs on any Amiga with
+**Kickstart 3.0** or later. 
+
+**KoiPondECS** runs on any Amiga with
 **Kickstart 1.3** or later and **1 MB** of memory: an A500 with the usual
 512K trapdoor expansion, an A500+, A600, A2000 and so on (see
-[the OCS/ECS version](#the-ocsecs-version)). Both start from their
-Workbench icons or from a Shell, and the floppy starts the right one.
+[the OCS/ECS version](#the-ocsecs-version)). 
+
+Both start from their
+Workbench icons or from a Shell, and the floppy boot runs the right one.
 KoiPond started on a machine without AGA (Kickstart 2 or later) starts
 KoiPondECS instead; on Kickstart 1.3, start KoiPondECS.
 
@@ -33,7 +44,7 @@ KoiPondECS instead; on Kickstart 1.3, start KoiPondECS.
   Asagi, Chagoi and Kujaku. Each is a chain of twelve spine joints dragged
   by its head, so turns bend the whole fish. The drawn spine carries a
   travelling sine wave that grows toward the tail, and the strength of the
-  beat follows how hard the fish is working: a gliding koi barely ripples.
+  beat follows how hard the fish is working so a gliding koi barely ripples.
   The body has a width profile and is texture-mapped from a pattern
   generated per fish (value noise in body space, scale reticulation,
   metallic highlights), lit across the back. Pectoral fins paddle, spread
