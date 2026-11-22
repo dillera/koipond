@@ -20,7 +20,7 @@ Keys
   click     scatter food on the water
   0 - 9     how many koi (they come and go by the stream under the bridge)
   S         sound on or off
-  I         who made it
+  I         app information: credits, Kickstart, Workbench, build
   H         help
   Esc       leave (right mouse button or Q too)
 

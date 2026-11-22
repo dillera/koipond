@@ -11,7 +11,7 @@ bamboo spout drips, and now and then a bush warbler sings.
 | click the water | scatter food |
 | 0 to 9 | how many koi: they leave, or arrive, one at a time by the stream under the bridge (a note shows the number) |
 | S | sound off and on |
-| I | show or hide "Koi Pond Amiga by Diller 2026 GPL3" |
+| I | app information: the credit line, the Kickstart and Workbench versions, and the commit it was built from |
 | H | show or hide the keys (Esc closes it too) |
 | Esc, Q, right button | leave |
 

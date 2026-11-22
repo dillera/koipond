@@ -17,9 +17,9 @@ CFLAGS  := -std=gnu99 -Wall -Wno-missing-braces -O2 -m68020 -mtune=68030 \
 LDFLAGS := -m68020 -msoft-float -mcrt=nix20
 
 CORE := src/sim.c src/scene.c src/raster.c src/c2p.c src/fixmath.c src/light.c src/synth.c src/dragon.c
-SRCS := $(CORE) src/main.c src/sound.c
+SRCS := $(CORE) src/main.c src/sound.c src/about.c
 GEN  := build/gen/pond_data.c
-OBJS := $(SRCS:src/%.c=build/obj/%.o) build/obj/gen/pond_data.o
+OBJS := $(SRCS:src/%.c=build/obj/%.o) build/obj/gen/pond_data.o build/obj/gen/build.o
 HEADERS := $(wildcard src/*.h)
 
 HOSTCC     := cc
@@ -43,6 +43,15 @@ $(GEN): support/mkpond.py
 	@mkdir -p $(dir $@)
 	python3 support/mkpond.py $@ build/garden.png
 
+# the commit being built, for the info panel; rewritten only when it
+# changes, so an unchanged tree doesn't relink
+build/gen/build.c: FORCE
+	@mkdir -p $(dir $@)
+	@v=$$(git describe --always --dirty 2>/dev/null || echo unknown); \
+	 d=$$(git log -1 --format=%cs 2>/dev/null); \
+	 printf 'const char koi_build[] = "%s%s";\n' "$$v" "$${d:+ ($$d)}" > $@.new; \
+	 if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+
 build/$(PROGRAM).info: art/icon.png support/mkicon.py
 	@mkdir -p build
 	python3 support/mkicon.py art/icon.png $@
@@ -56,10 +65,10 @@ build/KoiPond.adf: build/$(PROGRAM) build/$(PROGRAM).info build/KoiPondECS build
 # ---- OCS/ECS: 68000, Kickstart 1.3, sliced Extra Half-Brite
 ECS_CFLAGS := -std=gnu99 -Wall -Wno-missing-braces -O2 -m68000 -msoft-float \
               -fomit-frame-pointer -mcrt=nix13 -DKOI_ECS -Isrc -Isrc/ecs
-ECS_SRCS := src/sim.c src/fixmath.c src/dragon.c src/sound.c \
+ECS_SRCS := src/sim.c src/fixmath.c src/dragon.c src/sound.c src/about.c \
             src/ecs/main_ecs.c src/ecs/draw_ecs.c
 ECS_OBJS := $(ECS_SRCS:src/%.c=build/obj-ecs/%.o) build/obj-ecs/gen/pond_ecs_data.o \
-            build/obj-ecs/gen/ecs_made.o
+            build/obj-ecs/gen/ecs_made.o build/obj-ecs/gen/build.o
 ECS_GEN  := build/gen/pond_ecs_data.c
 
 ecs: build/KoiPondECS build/KoiPondECS.info
@@ -129,4 +138,6 @@ docs/koipond.pdf: docs/koipond.tex docs/img/aga.png docs/img/ecs.png
 clean:
 	rm -rf build docs/koipond.aux docs/koipond.log docs/koipond.out docs/koipond.toc
 
-.PHONY: all adf ecs doc preview sounds test clean
+FORCE:
+
+.PHONY: all adf ecs doc preview sounds test clean FORCE

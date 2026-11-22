@@ -1,8 +1,8 @@
 /* Koi Pond for AGA Amigas: a koi pond in a Japanese garden at midday.
  * Nothing to do; click the water to scatter food. 0-9 set how many koi
  * there are (they come and go by the stream), S turns the sound on and
- * off, I shows who made it, H lists the keys, Esc or the right button
- * leaves.
+ * off, I shows who made it and the versions, H lists the keys, Esc or
+ * the right button leaves.
  *
  * Four Exec tasks share the work:
  *   main    the Workbench process: screen, window, input, shutdown
@@ -334,13 +334,13 @@ static const char helpText[] =
     "click  scatter food\n"
     "0 - 9  how many koi\n"
     "S      sound on or off\n"
-    "I      who made it\n"
+    "I      app information\n"
     "H      this help\n"
     "Esc    leave";
 
-/* text in the ROM's topaz 8, lines split at newlines, as a 0/1 mask the
- * painter can draw */
-static BOOL make_text(TextImg *t, const char *s)
+/* text in the ROM's topaz 8, lines split at newlines (each centred, or
+ * all to the left), as a 0/1 mask the painter can draw */
+static BOOL make_text(TextImg *t, const char *s, BOOL centre)
 {
     struct TextAttr ta;
     struct TextFont *tf;
@@ -378,7 +378,7 @@ static BOOL make_text(TextImg *t, const char *s)
         for (p = s; *p; p = *q ? q + 1 : q, line++) {
             for (q = p; *q && *q != '\n'; q++)
                 ;
-            Move(&rp, 0, line * lh + tf->tf_Baseline);
+            Move(&rp, centre ? (w - TextLength(&rp, (STRPTR)p, q - p)) / 2 : 0, line * lh + tf->tf_Baseline);
             Text(&rp, (STRPTR)p, q - p);
         }
         WaitBlit();
@@ -402,11 +402,12 @@ static void free_text(TextImg *t)
     t->mask = NULL;
 }
 
-/* the info line sits near the bottom; a note goes just above it if it's up */
+/* the info lines sit near the bottom; a note goes just above them if
+ * they're up */
 static void place_texts(void)
 {
     int n;
-    info.y = yofs + rows - 14;
+    info.y = yofs + rows - 14 - (ABOUT_LINES - 1) * 10;
     soundOff.y = soundOn.y = scene_text[0] ? info.y - 12 : info.y;
     for (n = 0; n < 10; n++)
         count[n].y = soundOn.y;
@@ -619,10 +620,20 @@ int main(int argc, char **argv)
     }
 
     dfOk = make_sprites();
-    make_text(&info, "Koi Pond Amiga by Diller 2026 GPL3");
-    make_text(&soundOff, "Sound off");
-    make_text(&soundOn, "Sound on");
-    make_text(&help, helpText);
+    {
+        char line[ABOUT_LINES][40], text[ABOUT_LINES * 40];
+        int n;
+        about_lines(line);
+        strcpy(text, line[0]);
+        for (n = 1; n < ABOUT_LINES; n++) {
+            strcat(text, "\n");
+            strcat(text, line[n]);
+        }
+        make_text(&info, text, TRUE);
+    }
+    make_text(&soundOff, "Sound off", FALSE);
+    make_text(&soundOn, "Sound on", FALSE);
+    make_text(&help, helpText, FALSE);
     {
         static char line[10][8] = { "No koi", "1 koi" };
         int n;
@@ -631,7 +642,7 @@ int main(int argc, char **argv)
             line[n][0] = '0' + n;
         }
         for (n = 0; n < 10; n++)
-            make_text(&count[n], line[n]);
+            make_text(&count[n], line[n], FALSE);
     }
     lightTask = spawn("koi.light", 5, light_task, 4096);
     paintTask = spawn("koi.paint", -1, paint_task, 16384);

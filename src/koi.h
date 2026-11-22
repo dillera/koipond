@@ -120,6 +120,10 @@ typedef struct {
 } TextImg;
 extern const TextImg *volatile scene_text[3];   /* info line, brief note, help */
 
+/* about.c: the info panel's lines (credits, Kickstart, Workbench, build) */
+#define ABOUT_LINES 4
+void about_lines(char line[ABOUT_LINES][40]);
+
 /* c2p.c */
 void c2p_tiles(const UBYTE *chunky, UBYTE *const *planes, LONG bpr, int depth,
                const UBYTE *tiles, int yofs, int rows);

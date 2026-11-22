@@ -8,7 +8,8 @@
  *   main      screen, window, input        koi.sim    12.5 Hz simulation
  *   koi.paint draws, flips the bitmaps     koi.light  shimmer, sprites
  *   koi.sound Paula
- * Keys as on AGA: click feeds, 0-9 koi, S sound, I credits, H help, Esc. */
+ * Keys as on AGA: click feeds, 0-9 koi, S sound, I credits and versions,
+ * H help, Esc. */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,7 +50,7 @@ static int rows, yofs;
 static UWORD *blank;
 static struct TextFont *topaz;
 
-#define MAXRECT 80
+#define MAXRECT 96
 static Box rects[2][MAXRECT];
 static int nrects[2];
 
@@ -98,10 +99,11 @@ static void mark(int k)
 /* what the painter overlays, set from the input loop */
 static volatile BOOL showInfo, showHelp;
 static const char *volatile note;
+static char about[ABOUT_LINES][40];
 
 static const char *helpLines[] = {
     "      Koi Pond keys", "", "click  scatter food", "0 - 9  how many koi",
-    "S      sound on or off", "I      who made it", "H      this help", "Esc    leave",
+    "S      sound on or off", "I      app information", "H      this help", "Esc    leave",
 };
 #define HELP_LINES (sizeof helpLines / sizeof helpLines[0])
 
@@ -237,9 +239,12 @@ static void paint(const World *w, int b)
         SetFont(&rp, topaz);
         SetDrMd(&rp, JAM1);
         if (showInfo)
-            text_at(&rp, b, (POND_W - 34 * 8) / 2, bottom, "Koi Pond Amiga by Diller 2026 GPL3");
+            for (i = 0; i < ABOUT_LINES; i++)
+                text_at(&rp, b, (POND_W - strlen(about[i]) * 8) / 2,
+                        bottom - (ABOUT_LINES - 1 - i) * 10, about[i]);
         if (note)
-            text_at(&rp, b, (POND_W - strlen(note) * 8) / 2, showInfo ? bottom - 12 : bottom, note);
+            text_at(&rp, b, (POND_W - strlen(note) * 8) / 2,
+                    showInfo ? bottom - (ABOUT_LINES - 1) * 10 - 12 : bottom, note);
         if (showHelp) {
             int y = yofs + rows / 2 - 46;
             for (i = 0; i < (int)HELP_LINES; i++, y += 10)
@@ -768,6 +773,7 @@ int main(int argc, char **argv)
     }
     InitSemaphore(&worldLock);
     InitSemaphore(&displayLock);
+    about_lines(about);
     {
         struct DateStamp ds;
         ULONG seed;
