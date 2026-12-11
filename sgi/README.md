@@ -46,3 +46,5 @@ memory at 24 bits; `tex.c` then uses 16.
 
 `-shot file.rgb -view n -time n -after secs` draws a picture offscreen,
 `-bench frames` times it, and `-record file` writes the sound to a file.
+
+The whole design, pass by pass, is in [docs/sgi-opengl.md](../docs/sgi-opengl.md).
